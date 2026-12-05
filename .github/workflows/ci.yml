@@ -1,0 +1,43 @@
+name: Veritas Mesh CI
+
+on:
+  push:
+    branches: [main, hack/open-agentic-web]
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Unit Tests, Build & Smoke E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm run typecheck
+
+      - name: Biome lint
+        run: pnpm run lint
+
+      - name: Unit & integration tests (Vitest)
+        run: pnpm run test
+
+      - name: Production Vite build
+        run: pnpm run build
+
+      - name: Production dist & CLI proof smoke E2E
+        run: pnpm run test:smoke

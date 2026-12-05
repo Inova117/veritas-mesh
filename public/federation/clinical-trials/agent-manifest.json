@@ -1,0 +1,22 @@
+{
+  "profile": "wwaw-mvp-0.3",
+  "brand": "Clinical Trials & FDA",
+  "networks": [
+    {
+      "name": "clinical_trials",
+      "front_man": "trial_scout",
+      "front_agent": "trial_scout",
+      "hocon": "./agent-network.json",
+      "resolved_definition_url": "./agent-network.json",
+      "description": "Live ClinicalTrials.gov API v2 & OpenFDA drug safety scout with zero PHI transmission."
+    }
+  ],
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "default_deny": true,
+    "allow_origins": ["https://clinicaltrials.gov", "https://api.fda.gov"],
+    "deny_origins": []
+  },
+  "deployment": { "mode": "static", "self_contained_runtime": true, "direct_byok": false }
+}

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://veritas-mesh.openagenticweb.org/schema/agent-network.schema.json",
+  "title": "Open Agentic Web agent-network.json Specification v1.0 (Veritas / OAW / NANDA Profile)",
+  "description": "Formal schema for public open-agentic websites declaring in-browser executable agent networks, cryptographic identity, capability policies, sly_data privacy boundaries, WebMCP bindings, and cross-site federated peers.",
+  "type": "object",
+  "required": ["oaw_version", "network_id", "name", "description", "entry_agent", "agents"],
+  "properties": {
+    "$schema": { "type": "string", "format": "uri" },
+    "oaw_version": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "network_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,80}$" },
+    "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+    "description": { "type": "string", "minLength": 10, "maxLength": 600 },
+    "entry_agent": { "type": "string", "minLength": 2 },
+    "identity": {
+      "type": "object",
+      "required": ["did", "algorithm"],
+      "properties": {
+        "did": { "type": "string", "pattern": "^did:(web|key|oaw):.+$$" },
+        "algorithm": { "type": "string", "enum": ["ECDSA-P256-SHA256", "Ed25519"] },
+        "key_id": { "type": "string" },
+        "public_key_jwk": { "type": "object" },
+        "nanda_agent_facts_url": { "type": "string" }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "execution_mode": { "type": "string", "enum": ["in-browser-worker", "in-browser-wasm", "hybrid-cors"] },
+        "sandbox_isolation": { "type": "string", "enum": ["web-worker-zero-dom", "iframe-sandbox"] },
+        "byok_supported": { "type": "boolean" },
+        "supported_providers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "transports": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["web-worker", "postmessage-jsonrpc", "broadcast-channel", "fetch-cors", "webmcp"]
+          }
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "properties": {
+        "default_deny": { "type": "boolean" },
+        "require_signed_envelopes": { "type": "boolean" },
+        "taint_track_remote_outputs": { "type": "boolean" },
+        "sly_data_keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "allowed_capabilities": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "max_federation_hops": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "role", "instructions", "capabilities"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,60}$" },
+          "name": { "type": "string" },
+          "role": { "type": "string", "enum": ["frontman", "specialist", "verifier", "privacy_vault", "firewall", "peer_proxy"] },
+          "instructions": { "type": "string", "minLength": 10 },
+          "capabilities": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "delegates_to": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "sly_data_access": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "description", "required_capability", "input_schema"],
+              "properties": {
+                "name": { "type": "string" },
+                "description": { "type": "string" },
+                "required_capability": { "type": "string" },
+                "read_only": { "type": "boolean" },
+                "input_schema": { "type": "object" },
+                "output_schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "peers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["peer_id", "name", "manifest_url", "trust_tier"],
+        "properties": {
+          "peer_id": { "type": "string" },
+          "name": { "type": "string" },
+          "manifest_url": { "type": "string" },
+          "site_url": { "type": "string" },
+          "trust_tier": { "type": "string", "enum": ["verified", "community", "untrusted"] },
+          "requested_capabilities": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "webmcp": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "protocol": { "type": "string" },
+        "exposed_tools": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+node_modules
+dist
+deploy/multi-origin
+.DS_Store
+*.local
+.env
+.env.local
+coverage
+*.tsbuildinfo

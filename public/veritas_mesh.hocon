@@ -1,0 +1,49 @@
+# Veritas Mesh — Resolved Portable Neuro-SAN HOCON (Cognizant WWAW MVP Profile 0.3)
+{
+  metadata {
+    network_id = "veritas-mesh.hub"
+    name = "Veritas Mesh — Open Agentic Web Kernel"
+    description = "Cryptographic browser-native agent runtime coordinating sovereign clinical trial matching, NANDA trust verification, and low-carbon compute auditing."
+    profile = "wwaw-mvp-0.3"
+    did = "did:web:veritas-mesh.openagenticweb.org"
+  }
+
+  llm_config {
+    model_name = "alibaba/qwen3.8-flash"
+    class = "mozilla-otari-or-byok"
+  }
+
+  tools = [
+    {
+      name = "veritas_orchestrator"
+      function {
+        description = "Coordinate verifiable cross-site DAG missions with zero sly_data leakage and ECDSA P-256 audit proofs."
+      }
+      instructions = """
+        Plan and orchestrate cross-site missions across NANDA Trust Index, Clinical Trials & FDA, and Eco-Transit & Compute peers while enforcing default-deny capabilities and sly_data isolation.
+      """
+      tools = ["trust_verifier", "sly_data_vault", "injection_firewall", "nanda_registry", "clinical_trials", "climate_compute"]
+    },
+    {
+      name = "sly_data_vault"
+      function {
+        description = "Evaluate local patient biomarker eligibility and private budget predicates without exposing raw private values."
+      }
+      instructions = """
+        Keep patient_biomarkers, patient_age, patient_allergies, user_budget_usd, and canary_secret_token strictly inside the local browser boundary.
+      """
+      allow {
+        from_upstream {
+          sly_data {
+            patient_biomarkers = true
+            patient_age = true
+            patient_allergies = true
+            user_budget_usd = true
+            org_jurisdiction = true
+            canary_secret_token = true
+          }
+        }
+      }
+    }
+  ]
+}

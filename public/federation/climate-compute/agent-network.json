@@ -1,0 +1,119 @@
+{
+  "$schema": "/schema/agent-network.schema.json",
+  "oaw_version": "1.0.0",
+  "network_id": "climate-compute.openagenticweb.org",
+  "name": "Eco-Transit & Compute",
+  "description": "Federated green infrastructure peer combining live Open-Meteo global geocoding & Haversine DEFRA emissions with UK National Grid multi-region GPU optimization and SPDX license auditing.",
+  "entry_agent": "green_infra_broker",
+  "identity": {
+    "did": "did:web:api.carbonintensity.org.uk",
+    "algorithm": "ECDSA-P256-SHA256",
+    "key_id": "climate-compute-es256-2026"
+  },
+  "runtime": {
+    "execution_mode": "in-browser-worker",
+    "sandbox_isolation": "web-worker-zero-dom",
+    "byok_supported": false,
+    "transports": ["web-worker", "iframe-sandbox", "fetch-cors", "broadcast-channel", "postmessage-jsonrpc"]
+  },
+  "security": {
+    "default_deny": true,
+    "require_signed_envelopes": true,
+    "taint_track_remote_outputs": true,
+    "sly_data_keys": [],
+    "allowed_capabilities": [
+      "climate:estimate_route",
+      "climate:verify_budget",
+      "compute:quote_gpu",
+      "compute:audit_policy"
+    ],
+    "max_federation_hops": 1
+  },
+  "agents": [
+    {
+      "id": "green_infra_broker",
+      "name": "Eco-Transit & Sovereign GPU Broker",
+      "role": "specialist",
+      "instructions": "Compute global geodesic route emissions via Open-Meteo, optimize sovereign GPU clusters across 5 regions using live grid carbon intensity, and audit SPDX open-source compliance.",
+      "capabilities": [
+        "climate:estimate_route",
+        "climate:verify_budget",
+        "compute:quote_gpu",
+        "compute:audit_policy"
+      ],
+      "delegates_to": [],
+      "sly_data_access": [],
+      "tools": [
+        {
+          "name": "climate.estimate_route",
+          "description": "Resolve any city pair via Open-Meteo Geocoding + Haversine + DEFRA lifecycle CO2e factors.",
+          "required_capability": "climate:estimate_route",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["origin", "destination"],
+            "properties": {
+              "origin": { "type": "string" },
+              "destination": { "type": "string" }
+            }
+          }
+        },
+        {
+          "name": "climate.verify_budget",
+          "description": "Verify aggregate CO2e emissions against an institutional carbon budget cap.",
+          "required_capability": "climate:verify_budget",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["co2_kg", "cap_kg"],
+            "properties": {
+              "co2_kg": { "type": "number" },
+              "cap_kg": { "type": "number" }
+            }
+          }
+        },
+        {
+          "name": "compute.quote_gpu",
+          "description": "Optimize sovereign GPU cluster cost and live grid carbon intensity across 5 regions.",
+          "required_capability": "compute:quote_gpu",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["gpu_hours", "region"],
+            "properties": {
+              "gpu_hours": { "type": "number" },
+              "region": { "type": "string" },
+              "sku": { "type": "string" }
+            }
+          }
+        },
+        {
+          "name": "compute.audit_policy",
+          "description": "Audit SPDX open-source license and EEA/GDPR data-residency compliance.",
+          "required_capability": "compute:audit_policy",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["jurisdiction", "workload"],
+            "properties": {
+              "jurisdiction": { "type": "string" },
+              "workload": { "type": "string" },
+              "license": { "type": "string" }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "peers": [],
+  "webmcp": {
+    "enabled": true,
+    "protocol": "webmcp-jsonrpc-2.0",
+    "exposed_tools": [
+      "climate.estimate_route",
+      "climate.verify_budget",
+      "compute.quote_gpu",
+      "compute.audit_policy"
+    ]
+  }
+}

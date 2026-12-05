@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NANDA Decentralized AgentFacts Index — Executable Open Agentic Peer</title>
+    <link rel="agent-network" type="application/json" href="./agent-network.json" />
+    <style>
+      body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #07090d; color: #e2e8f0; padding: 32px; line-height: 1.5; }
+      .wrap { max-width: 880px; margin: 0 auto; }
+      .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; background: rgba(16,185,129,0.14); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+      .card { background: #0d131d; border: 1px solid rgba(148,163,184,0.16); border-radius: 10px; padding: 20px; margin-top: 20px; }
+      pre { background: #05070b; padding: 14px; border-radius: 8px; overflow: auto; font-size: 12px; border: 1px solid rgba(148,163,184,0.12); color: #67e8f9; }
+      a { color: #22d3ee; text-decoration: none; }
+      .log-item { padding: 8px 10px; border-bottom: 1px solid rgba(148,163,184,0.1); font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="badge" id="key-badge">INITIALIZING ECDSA P-256 PEER RUNTIME...</div>
+      <h1 style="margin: 12px 0 4px; font-size: 24px;">NANDA Decentralized AgentFacts Index</h1>
+      <p style="color: #94a3b8; margin-top: 0;">Live Cloudflare DoH + Cryptographic Trust Scorer · <a href="./agent-network.json">./agent-network.json</a> · <a href="/">← Veritas Mesh Hub</a></p>
+      <div class="card">
+        <div style="font-size: 12px; color: #94a3b8; margin-bottom: 8px;">LIVE BIDIRECTIONAL JSON-RPC 2.0 TRAFFIC (MessageChannel + BroadcastChannel)</div>
+        <div id="traffic"><div class="log-item" style="color:#64748b;">Ready to execute &amp; cryptographically sign inbound JSON-RPC 2.0 requests...</div></div>
+      </div>
+      <div class="card">
+        <div style="font-size: 12px; color: #94a3b8; margin-bottom: 8px;">PUBLIC AGENT-NETWORK.JSON MANIFEST</div>
+        <pre id="manifest">Loading ./agent-network.json...</pre>
+      </div>
+    </div>
+    <script type="module">
+      import { bootStandalonePeerSite } from '../peer-agent-runtime.js';
+      bootStandalonePeerSite({
+        peerId: 'nanda-registry',
+        manifestPath: './agent-network.json',
+        logContainerId: 'traffic',
+        manifestContainerId: 'manifest',
+        keyBadgeId: 'key-badge',
+      });
+    </script>
+  </body>
+</html>

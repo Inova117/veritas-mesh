@@ -1,0 +1,26 @@
+{
+  "profile": "wwaw-mvp-0.3",
+  "brand": "Eco-Transit & Compute",
+  "networks": [
+    {
+      "name": "climate_compute",
+      "front_man": "green_infra_broker",
+      "front_agent": "green_infra_broker",
+      "hocon": "./agent-network.json",
+      "resolved_definition_url": "./agent-network.json",
+      "description": "Live Open-Meteo global geodesic emissions, UK National Grid GPU optimizer & SPDX license auditor."
+    }
+  ],
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "default_deny": true,
+    "allow_origins": [
+      "https://geocoding-api.open-meteo.com",
+      "https://api.open-meteo.com",
+      "https://api.carbonintensity.org.uk"
+    ],
+    "deny_origins": []
+  },
+  "deployment": { "mode": "static", "self_contained_runtime": true, "direct_byok": false }
+}

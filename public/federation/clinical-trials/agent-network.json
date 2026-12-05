@@ -1,0 +1,74 @@
+{
+  "$schema": "/schema/agent-network.schema.json",
+  "oaw_version": "1.0.0",
+  "network_id": "clinical-trials.openagenticweb.org",
+  "name": "Clinical Trials & FDA",
+  "description": "Federated sovereign biomedical discovery peer querying live ClinicalTrials.gov API v2 and OpenFDA drug safety labels without ever receiving raw patient PHI or genomic markers.",
+  "entry_agent": "trial_scout",
+  "identity": {
+    "did": "did:web:clinicaltrials.gov",
+    "algorithm": "ECDSA-P256-SHA256",
+    "key_id": "clinical-trials-es256-2026"
+  },
+  "runtime": {
+    "execution_mode": "in-browser-worker",
+    "sandbox_isolation": "web-worker-zero-dom",
+    "byok_supported": false,
+    "transports": ["web-worker", "iframe-sandbox", "fetch-cors", "broadcast-channel", "postmessage-jsonrpc"]
+  },
+  "security": {
+    "default_deny": true,
+    "require_signed_envelopes": true,
+    "taint_track_remote_outputs": true,
+    "sly_data_keys": [],
+    "allowed_capabilities": ["clinical:search_trials", "clinical:check_drug_safety"],
+    "max_federation_hops": 1
+  },
+  "agents": [
+    {
+      "id": "trial_scout",
+      "name": "ClinicalTrials.gov & OpenFDA Scout",
+      "role": "specialist",
+      "instructions": "Query public ClinicalTrials.gov API v2 recruiting studies and OpenFDA boxed-warning safety labels using broad non-identifying condition queries only; return structured eligibility criteria for local client-side sly_data matching.",
+      "capabilities": ["clinical:search_trials", "clinical:check_drug_safety"],
+      "delegates_to": [],
+      "sly_data_access": [],
+      "tools": [
+        {
+          "name": "clinical.search_trials",
+          "description": "Search live recruiting clinical trials from ClinicalTrials.gov API v2 (CORS JSON, zero PHI transmitted).",
+          "required_capability": "clinical:search_trials",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["condition"],
+            "properties": {
+              "condition": { "type": "string" },
+              "phase": { "type": "string" },
+              "page_size": { "type": "integer" }
+            }
+          }
+        },
+        {
+          "name": "clinical.check_drug_safety",
+          "description": "Query live OpenFDA drug labeling API for boxed warnings, adverse reactions, and contraindications.",
+          "required_capability": "clinical:check_drug_safety",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["drug_name"],
+            "properties": {
+              "drug_name": { "type": "string" }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "peers": [],
+  "webmcp": {
+    "enabled": true,
+    "protocol": "webmcp-jsonrpc-2.0",
+    "exposed_tools": ["clinical.search_trials", "clinical.check_drug_safety"]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "profile": "wwaw-mvp-0.3",
+  "brand": "NANDA Trust Index",
+  "networks": [
+    {
+      "name": "nanda_registry",
+      "front_man": "nanda_resolver",
+      "front_agent": "nanda_resolver",
+      "hocon": "./agent-network.json",
+      "resolved_definition_url": "./agent-network.json",
+      "description": "Live Cloudflare DNS-over-HTTPS did:web resolver and cryptographic trust scorer."
+    }
+  ],
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "default_deny": true,
+    "allow_origins": ["https://cloudflare-dns.com"],
+    "deny_origins": []
+  },
+  "deployment": { "mode": "static", "self_contained_runtime": true, "direct_byok": false }
+}

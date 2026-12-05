@@ -1,0 +1,117 @@
+{
+  "profile": "wwaw-mvp-0.3",
+  "spec_url": "https://github.com/cognizant-ai-labs/agentic-web/blob/main/docs/worldwide_agentic_web_mvp_spec.md",
+  "brand": "Veritas Mesh — Open Agentic Web Kernel",
+  "networks": [
+    {
+      "name": "veritas_mesh",
+      "front_man": "veritas_orchestrator",
+      "front_agent": "veritas_orchestrator",
+      "hocon": "./veritas_mesh.network.json",
+      "resolved_definition_url": "./veritas_mesh.network.json",
+      "hocon_source": "./veritas_mesh.hocon",
+      "oaw_manifest": "./.well-known/agent-network.json",
+      "description": "Cryptographic browser-native agent runtime coordinating sovereign clinical trial matching (ClinicalTrials.gov + OpenFDA), NANDA decentralized trust (Cloudflare DoH), and low-carbon compute auditing with local sly_data isolation.",
+      "tags": [
+        "open-agentic-web",
+        "wwaw-mvp-0.3",
+        "cryptographic-kernel",
+        "clinical-trials-privacy",
+        "sly-data",
+        "nanda"
+      ],
+      "sample_queries": [
+        "Find recruiting Phase 2/3 non-small cell lung cancer clinical trials and check Osimertinib safety while keeping $sly:patient_biomarkers strictly local.",
+        "Audit clinical trial matching and sovereign compute under simulated cross-site prompt-injection attack.",
+        "Plan a carbon-neutral Tokyo to Kyoto research sprint with 120h EU-Nordic-Hydro H100 compute under Apache-2.0 license."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "eu_base_url": "https://eu.api.otari.ai/api/v1",
+    "default_model": "alibaba/qwen3.8-flash",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [
+    "/federation/nanda-registry",
+    "/federation/clinical-trials",
+    "/federation/climate-compute"
+  ],
+  "peer_links": {
+    "nanda-registry": "/federation/nanda-registry/agent-manifest.json",
+    "clinical-trials": "/federation/clinical-trials/agent-manifest.json",
+    "climate-compute": "/federation/climate-compute/agent-manifest.json"
+  },
+  "peer_policy": {
+    "mode": "consent-gated",
+    "default_deny": true,
+    "require_signed_envelopes": true,
+    "taint_track_remote_outputs": true,
+    "allow_origins": [
+      "self",
+      "https://clinicaltrials.gov",
+      "https://api.fda.gov",
+      "https://cloudflare-dns.com",
+      "https://geocoding-api.open-meteo.com",
+      "https://api.open-meteo.com",
+      "https://api.carbonintensity.org.uk"
+    ],
+    "deny_origins": [],
+    "note": "Contact external peers and third-party origins only under explicit capability policy or Human-in-the-Loop visitor consent. Private sly_data fields are deny-by-default across all peer boundaries."
+  },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      {
+        "network": "veritas_mesh",
+        "front_man": "veritas_orchestrator",
+        "aliases": ["veritas_mesh", "veritas_orchestrator"],
+        "url": "veritas_mesh"
+      }
+    ],
+    "imports": [
+      {
+        "name": "nanda-registry",
+        "manifest_url": "/federation/nanda-registry/agent-manifest.json",
+        "network": "nanda_registry"
+      },
+      {
+        "name": "clinical-trials",
+        "manifest_url": "/federation/clinical-trials/agent-manifest.json",
+        "network": "clinical_trials"
+      },
+      {
+        "name": "climate-compute",
+        "manifest_url": "/federation/climate-compute/agent-manifest.json",
+        "network": "climate_compute"
+      }
+    ],
+    "link_updates": {
+      "mode": "browser-local"
+    }
+  },
+  "deployment": {
+    "mode": "static",
+    "self_contained_runtime": true,
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "public_mcp_facade": false,
+    "multi_origin_ready": true
+  },
+  "agent_mcp": {
+    "protocol": "webmcp-jsonrpc-2.0",
+    "network": "veritas_mesh",
+    "front_man": "veritas_orchestrator",
+    "available": true,
+    "exposed_tools": [
+      "oaw.discover",
+      "oaw.listCapabilities",
+      "oaw.orchestrate_mission",
+      "firewall.scan_remote_payload",
+      "oaw.verifyAuditChain"
+    ]
+  }
+}

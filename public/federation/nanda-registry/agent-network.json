@@ -1,0 +1,57 @@
+{
+  "$schema": "/schema/agent-network.schema.json",
+  "oaw_version": "1.0.0",
+  "network_id": "nanda-registry.openagenticweb.org",
+  "name": "NANDA Trust Index",
+  "description": "Decentralized trust registry performing live Cloudflare DNS-over-HTTPS did:web resolution, DNSSEC validation, and cryptographic JWK trust scoring.",
+  "entry_agent": "nanda_resolver",
+  "identity": {
+    "did": "did:web:mozilla.org",
+    "algorithm": "ECDSA-P256-SHA256",
+    "key_id": "nanda-index-es256-2026"
+  },
+  "runtime": {
+    "execution_mode": "in-browser-worker",
+    "sandbox_isolation": "web-worker-zero-dom",
+    "byok_supported": false,
+    "transports": ["web-worker", "iframe-sandbox", "fetch-cors", "broadcast-channel", "postmessage-jsonrpc"]
+  },
+  "security": {
+    "default_deny": true,
+    "require_signed_envelopes": true,
+    "taint_track_remote_outputs": true,
+    "sly_data_keys": [],
+    "allowed_capabilities": ["nanda:resolve"],
+    "max_federation_hops": 1
+  },
+  "agents": [
+    {
+      "id": "nanda_resolver",
+      "name": "AgentFacts DoH Resolver",
+      "role": "verifier",
+      "instructions": "Resolve peer network DIDs via Cloudflare DNS-over-HTTPS, inspect DNSSEC AD flags, and compute verifiable trust scores with zero PII retention.",
+      "capabilities": ["nanda:resolve"],
+      "delegates_to": [],
+      "sly_data_access": [],
+      "tools": [
+        {
+          "name": "nanda.resolve_agent_facts",
+          "description": "Resolve live Cloudflare DoH DNSSEC state and compute cryptographic trust score for a peer network.",
+          "required_capability": "nanda:resolve",
+          "read_only": true,
+          "input_schema": {
+            "type": "object",
+            "required": ["network_id"],
+            "properties": { "network_id": { "type": "string" } }
+          }
+        }
+      ]
+    }
+  ],
+  "peers": [],
+  "webmcp": {
+    "enabled": true,
+    "protocol": "webmcp-jsonrpc-2.0",
+    "exposed_tools": ["nanda.resolve_agent_facts"]
+  }
+}

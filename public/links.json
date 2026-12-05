@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "networks": {
+    "veritas_mesh": {
+      "nanda_registry": "/federation/nanda-registry/nanda_registry",
+      "clinical_trials": "/federation/clinical-trials/clinical_trials",
+      "climate_compute": "/federation/climate-compute/climate_compute"
+    }
+  }
+}

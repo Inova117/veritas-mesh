@@ -1,3 +1,4 @@
+import { createCrossOriginIframeBridge } from './crossOriginIframeBridge';
 import type { PeerExecutionTransport } from './schema';
 import { IsolatedPeerWorkerRuntime, type WorkerRequest, type WorkerResponse } from '../workers/workerCore';
 
@@ -5,6 +6,9 @@ export interface PeerTransport {
   peerId: string;
   transport: PeerExecutionTransport;
   isRealBrowserSandbox: boolean;
+  remoteOrigin?: string;
+  runtimeUrl?: string;
+  sandboxAttribute?: string;
   send: (req: WorkerRequest) => Promise<WorkerResponse>;
   terminate: () => void;
 }
@@ -99,61 +103,7 @@ export async function createSandboxedIframeTransport(
   if (typeof document === 'undefined' || typeof window === 'undefined') {
     return createInProcessTransport(peerId);
   }
-
-  const iframe = document.createElement('iframe');
-  iframe.setAttribute('sandbox', 'allow-scripts');
-  iframe.style.display = 'none';
-  iframe.setAttribute('data-oaw-peer', peerId);
-  iframe.src = siteUrl;
-
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      window.removeEventListener('message', onReady);
-      iframe.remove();
-      reject(new Error(`Timed out booting sandboxed iframe for ${peerId}`));
-    }, 4000);
-
-    const onReady = (ev: MessageEvent) => {
-      const d = ev.data as Record<string, unknown> | undefined;
-      if (d?.type === 'OAW_IFRAME_READY' && d.peerId === peerId) {
-        clearTimeout(timer);
-        window.removeEventListener('message', onReady);
-        resolve();
-      }
-    };
-    window.addEventListener('message', onReady);
-    document.body.appendChild(iframe);
-  });
-
-  return {
-    peerId,
-    transport: 'iframe-sandbox',
-    isRealBrowserSandbox: true,
-    send: (req: WorkerRequest) =>
-      new Promise<WorkerResponse>((resolve) => {
-        const channel = new MessageChannel();
-        const timer = setTimeout(() => {
-          channel.port1.close();
-          resolve({
-            requestId: req.requestId,
-            ok: false,
-            type: 'ERROR',
-            error: `Sandboxed iframe RPC timeout for ${peerId}`,
-          });
-        }, 7000);
-
-        channel.port1.onmessage = (ev: MessageEvent<WorkerResponse>) => {
-          clearTimeout(timer);
-          channel.port1.close();
-          resolve(ev.data);
-        };
-
-        iframe.contentWindow?.postMessage(req, '*', [channel.port2]);
-      }),
-    terminate: () => {
-      iframe.remove();
-    },
-  };
+  return createCrossOriginIframeBridge({ peerId, siteUrl });
 }
 
 export function resolveMultiOriginUrl(peerId: string, fallbackPath: string): string {

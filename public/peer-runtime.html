@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Veritas Mesh — Cross-Origin Sandboxed Peer Runtime</title>
+    <link rel="agent-manifest" type="application/json" href="./agent-manifest.json" />
+    <link rel="agent-network" type="application/json" href="./agent-network.json" />
+    <style>
+      body {
+        margin: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: #fafafa;
+        color: #09090b;
+        padding: 24px;
+        line-height: 1.5;
+      }
+      .wrap { max-width: 820px; margin: 0 auto; }
+      .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 6px;
+        font-size: 11px;
+        background: #ecfdf5;
+        color: #047857;
+        border: 1px solid #a7f3d0;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e4e4e7;
+        border-radius: 6px;
+        padding: 16px;
+        margin-top: 16px;
+      }
+      pre {
+        background: #f4f4f5;
+        padding: 12px;
+        border-radius: 6px;
+        overflow: auto;
+        font-size: 11px;
+        border: 1px solid #e4e4e7;
+      }
+      .log-item {
+        padding: 6px 8px;
+        border-bottom: 1px solid #e4e4e7;
+        font-size: 11px;
+        color: #27272a;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="badge" id="key-badge">INITIALIZING CROSS-ORIGIN ECDSA P-256 SANDBOX…</div>
+      <h1 id="peer-title" style="margin: 10px 0 4px; font-size: 18px;">Open Agentic Web Peer Runtime</h1>
+      <p id="peer-meta" style="color: #52525b; font-size: 12px; margin-top: 0;">
+        Isolated opaque-origin sandbox (<code>sandbox="allow-scripts"</code>) · WebCrypto ECDSA P-256 · MessageChannel RPC
+      </p>
+      <div class="card">
+        <div style="font-size: 11px; color: #71717a; margin-bottom: 8px;">SIGNED CROSS-ORIGIN RPC TRAFFIC</div>
+        <div id="traffic"><div class="log-item">Waiting for MessageChannel handshake…</div></div>
+      </div>
+      <div class="card">
+        <div style="font-size: 11px; color: #71717a; margin-bottom: 8px;">PEER AGENT-NETWORK.JSON MANIFEST</div>
+        <pre id="manifest">Loading ./agent-network.json…</pre>
+      </div>
+    </div>
+    <script type="module">
+      async function loadRuntimeModule() {
+        try {
+          return await import('./peer-agent-runtime.js');
+        } catch {
+          return await import('./federation/peer-agent-runtime.js');
+        }
+      }
+
+      const params = new URLSearchParams(window.location.search);
+      const manifestPath = params.get('manifest') || './agent-network.json';
+      let peerId = params.get('peer') || '';
+
+      try {
+        const res = await fetch(manifestPath, { headers: { Accept: 'application/json' } });
+        if (res.ok) {
+          const data = await res.json();
+          if (!peerId) {
+            const netId = String(data.network_id || '');
+            if (netId.includes('clinical')) peerId = 'clinical-trials';
+            else if (netId.includes('nanda')) peerId = 'nanda-registry';
+            else if (netId.includes('climate') || netId.includes('compute')) peerId = 'climate-compute';
+            else peerId = netId || 'remote-peer';
+          }
+          const titleEl = document.getElementById('peer-title');
+          if (titleEl && data.name) titleEl.textContent = data.name;
+        }
+      } catch {
+        if (!peerId) peerId = 'remote-peer';
+      }
+
+      const metaEl = document.getElementById('peer-meta');
+      if (metaEl) {
+        metaEl.textContent = `Origin: ${window.origin} | URL: ${window.location.href} | SecureContext: ${window.isSecureContext}`;
+      }
+
+      const { bootStandalonePeerSite } = await loadRuntimeModule();
+      await bootStandalonePeerSite({
+        peerId,
+        manifestPath,
+        logContainerId: 'traffic',
+        manifestContainerId: 'manifest',
+        keyBadgeId: 'key-badge',
+      });
+    </script>
+  </body>
+</html>

@@ -1,7 +1,13 @@
+import {
+  DEFAULT_MULTI_ORIGIN_PEERS,
+  probeCrossOriginPeerManifest,
+  verifyCrossOriginProbeResponse,
+} from './crossOriginIframeBridge';
 import type { AuditChain, NodeCryptoIdentity } from './crypto';
 import { computeInitialStructuralTrust } from './federationDiscovery';
 import {
   validateAgentNetworkManifest,
+  type CrossOriginSecurityProbeReport,
   type DiscoveredPeer,
   type PeerExecutionTransport,
 } from './schema';
@@ -130,4 +136,83 @@ export async function mountPeerSandbox(
   });
 
   return peer;
+}
+
+export async function mountCrossOriginPeerCluster(
+  host: PeerMountHost,
+  originOverrides?: Record<string, string>,
+): Promise<{ mounted: DiscoveredPeer[]; errors: string[] }> {
+  const targets = { ...DEFAULT_MULTI_ORIGIN_PEERS, ...(originOverrides ?? {}) };
+  const mounted: DiscoveredPeer[] = [];
+  const errors: string[] = [];
+
+  await Promise.all(
+    Object.entries(targets).map(async ([peerId, originUrl]) => {
+      try {
+        const probed = await probeCrossOriginPeerManifest(originUrl, peerId);
+        const peer = await mountPeerSandbox(host, {
+          peerId,
+          manifestUrl: probed.manifestUrl,
+          rawManifest: probed.rawAgentNetwork,
+          originType: 'external-url',
+          trustTier: 'verified',
+          siteUrl: probed.runtimeUrl,
+          defaultGrant: true,
+          requestedTransport: 'iframe-sandbox',
+          deferSignAll: true,
+        });
+        mounted.push(peer);
+      } catch (err) {
+        const msg = `${peerId} (${originUrl}): ${err instanceof Error ? err.message : String(err)}`;
+        errors.push(msg);
+      }
+    }),
+  );
+
+  if (host.hostIdentity && mounted.length > 0) {
+    await host.capabilityManager.signAll(host.hostIdentity);
+  }
+  return { mounted, errors };
+}
+
+export async function runPeerSandboxSecurityProbe(
+  host: PeerMountHost,
+  peerId: string,
+): Promise<CrossOriginSecurityProbeReport> {
+  const peer = host.peers.get(peerId);
+  const transport = host.transports.get(peerId);
+  if (!peer || !transport) {
+    throw new Error(`Peer "${peerId}" is not mounted.`);
+  }
+
+  const response = await transport.send({
+    type: 'SECURITY_PROBE',
+    requestId: `probe_${peerId}_${Date.now()}`,
+    callerPeer: host.hostId,
+  });
+
+  const report = await verifyCrossOriginProbeResponse({
+    peerId,
+    response,
+    publicKeyJwk: peer.publicKeyJwk,
+    sandboxAttribute: transport.sandboxAttribute ?? (transport.transport === 'iframe-sandbox' ? 'allow-scripts' : 'web-worker'),
+  });
+
+  await host.auditChain.append({
+    category: 'SECURITY_BLOCK',
+    severity: report.allBlocked && report.signatureVerified ? 'success' : 'critical',
+    sourcePeer: peerId,
+    targetPeer: host.hostId,
+    latencyMs: report.latencyMs,
+    summary: `Cross-origin DOM/PHI isolation probe on ${peerId} (origin="${report.iframeOrigin}"): ${report.attempts.filter((a) => a.blocked).length}/${report.attempts.length} exfiltration vectors blocked by Blink/V8 SecurityError (ES256 sig ${report.signatureVerified ? 'VALID' : 'INVALID'}).`,
+    envelope: response.envelope,
+    metadata: {
+      remoteHref: report.remoteHref,
+      iframeOrigin: report.iframeOrigin,
+      sandboxAttribute: report.sandboxAttribute,
+      attempts: report.attempts,
+    },
+  });
+
+  return report;
 }

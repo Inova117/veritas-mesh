@@ -409,6 +409,44 @@ export async function bootStandalonePeerSite(config) {
     };
   }
 
+  async function runDomIsolationProbe() {
+    const attempt = (vector, fn) => {
+      try {
+        const val = fn();
+        return {
+          vector,
+          blocked: false,
+          errorName: 'UNBLOCKED',
+          errorMessage: `Unexpected read succeeded: ${String(val).slice(0, 64)}`,
+        };
+      } catch (err) {
+        return {
+          vector,
+          blocked: true,
+          errorName: err && typeof err === 'object' && 'name' in err ? String(err.name) : 'Error',
+          errorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
+    };
+
+    const attempts = [
+      attempt('window.parent.document', () => window.parent.document.title || window.parent.document.body?.innerText),
+      attempt('window.top.localStorage', () => window.top.localStorage.getItem('sly_data') || window.top.localStorage.length),
+      attempt('document.cookie', () => document.cookie),
+      attempt('window.localStorage', () => window.localStorage.getItem('veritas_byok_config')),
+    ];
+
+    return {
+      peerId,
+      sandboxId,
+      remoteHref: window.location.href,
+      iframeOrigin: window.origin,
+      isSecureContext: Boolean(window.isSecureContext),
+      allBlocked: attempts.every((a) => a.blocked),
+      attempts,
+    };
+  }
+
   async function handleRpcRequest(req) {
     const t0 = performance.now();
     if (req.type === 'INIT' || req.type === 'PING') {
@@ -421,6 +459,28 @@ export async function bootStandalonePeerSite(config) {
         did,
         thumbprint,
         publicKeyJwk,
+        latencyMs: Math.max(1, Math.round(performance.now() - t0)),
+      };
+    }
+
+    if (req.type === 'SECURITY_PROBE') {
+      logTraffic(`SECURITY_PROBE executing real DOM/localStorage/cookie exfiltration test inside origin="${window.origin}"`);
+      const probePayload = await runDomIsolationProbe();
+      const envelope = await signResponseEnvelope(
+        'oaw.security_probe',
+        req.callerPeer || 'veritas-mesh.hub',
+        'security:probe',
+        probePayload,
+      );
+      logTraffic(
+        `SECURITY_PROBE complete (${probePayload.attempts.filter((a) => a.blocked).length}/${probePayload.attempts.length} blocked by Blink/V8 SecurityError, signed ${envelope.id})`,
+      );
+      return {
+        requestId: req.requestId,
+        ok: true,
+        type: 'SECURITY_PROBE_OK',
+        workerId: sandboxId,
+        envelope,
         latencyMs: Math.max(1, Math.round(performance.now() - t0)),
       };
     }

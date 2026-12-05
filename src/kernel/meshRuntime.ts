@@ -10,7 +10,7 @@ import {
   type RunMissionInput,
 } from './missionExecutor';
 import type { MvpProfile03ValidationResult } from './mvpProfile03';
-import { mountPeerSandbox } from './peerMount';
+import { mountCrossOriginPeerCluster, mountPeerSandbox, runPeerSandboxSecurityProbe } from './peerMount';
 import { buildVerifiableProofBundle } from './proofBundle';
 import { DEFAULT_BYOK_CONFIG } from './providers';
 import { bootVeritasMeshRuntime } from './runtimeBoot';
@@ -20,6 +20,7 @@ import type {
   ByokConfig,
   CapabilityDecision,
   CapabilityGrant,
+  CrossOriginSecurityProbeReport,
   DiscoveredPeer,
   MissionReport,
   MissionStepResult,
@@ -106,6 +107,8 @@ export class VeritasMeshRuntime {
       verifyAuditChain: () => this.verifyAuditChainIntegrity(),
       runMission: (input) => this.runMission(input),
       exportProofBundle: () => this.exportProofBundle(),
+      connectCrossOriginPeers: (origins) => this.connectCrossOriginPeers(origins),
+      runIframeSecurityProbe: (peerId) => this.runIframeSecurityProbe(peerId),
       getSnapshot: () => this.getSnapshot(),
       auditChain: this.auditChain,
       slyVault: this.slyVault,
@@ -194,7 +197,7 @@ export class VeritasMeshRuntime {
     this.preferredTransport = transport;
     await Promise.all(
       Array.from(this.peers.values())
-        .filter((p) => p.originType === 'builtin-federated' && p.siteUrl)
+        .filter((p) => Boolean(p.siteUrl))
         .map((p) =>
           mountPeerSandbox(this.getMountHost(), {
             peerId: p.peerId,
@@ -211,6 +214,23 @@ export class VeritasMeshRuntime {
     );
     if (this.hostIdentity) await this.capabilityManager.signAll(this.hostIdentity);
     this.emit();
+  }
+
+  async connectCrossOriginPeers(
+    originOverrides?: Record<string, string>,
+  ): Promise<{ mounted: DiscoveredPeer[]; errors: string[] }> {
+    const result = await mountCrossOriginPeerCluster(this.getMountHost(), originOverrides);
+    if (result.mounted.length > 0) this.preferredTransport = 'iframe-sandbox';
+    this.emit();
+    return result;
+  }
+
+  async runIframeSecurityProbe(peerId?: string): Promise<CrossOriginSecurityProbeReport> {
+    const targetId = peerId ?? this.peers.keys().next().value;
+    if (!targetId) throw new Error('No federated peers mounted.');
+    const report = await runPeerSandboxSecurityProbe(this.getMountHost(), targetId);
+    this.emit();
+    return report;
   }
 
   async discoverExternalUrl(rawUrl: string): Promise<DiscoveredPeer> {
@@ -230,6 +250,7 @@ export class VeritasMeshRuntime {
       trustTier: 'untrusted',
       siteUrl: found.siteUrl,
       defaultGrant: false,
+      requestedTransport: this.preferredTransport,
     });
     this.emit();
     return peer;

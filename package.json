@@ -6,11 +6,13 @@
   "description": "Veritas Mesh — Cryptographic In-Browser Agent Runtime & Cross-Site Federation Kernel for the Open Agentic Web",
   "scripts": {
     "dev": "vite",
+    "dev:multi-origin": "node scripts/multi-origin-federation.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview --port 4173",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:smoke": "node scripts/smoke-e2e.mjs",
+    "test:cross-origin": "node scripts/test-cross-origin-chromium.mjs",
     "lint": "biome lint src tests scripts",
     "typecheck": "tsc --noEmit",
     "verify-proof": "node scripts/verify-proof.mjs",

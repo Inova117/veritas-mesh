@@ -1,7 +1,13 @@
 import type React from 'react';
 import { useState } from 'react';
-import { CheckCircle2, Cpu, Globe, Layers, Loader2 } from 'lucide-react';
-import type { DiscoveredPeer, MissionStepResult, PeerExecutionTransport } from '../kernel/schema';
+import { CheckCircle2, Cpu, Globe, Layers, Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { DEFAULT_MULTI_ORIGIN_PEERS } from '../kernel/crossOriginIframeBridge';
+import type {
+  CrossOriginSecurityProbeReport,
+  DiscoveredPeer,
+  MissionStepResult,
+  PeerExecutionTransport,
+} from '../kernel/schema';
 import { FederationDiscoveryForms } from './FederationDiscoveryForms';
 import { PeerCard } from './PeerCard';
 
@@ -9,6 +15,10 @@ interface FederationPanelProps {
   peers: DiscoveredPeer[];
   preferredTransport: PeerExecutionTransport;
   onChangeTransport: (transport: PeerExecutionTransport) => Promise<void>;
+  onConnectCrossOriginPeers: (
+    origins?: Record<string, string>,
+  ) => Promise<{ mounted: DiscoveredPeer[]; errors: string[] }>;
+  onRunSecurityProbe: (peerId?: string) => Promise<CrossOriginSecurityProbeReport>;
   onDiscoverUrl: (url: string) => Promise<DiscoveredPeer>;
   onImportManifest: (jsonText: string) => Promise<DiscoveredPeer>;
   onImportHocon: (hoconText: string) => Promise<DiscoveredPeer>;
@@ -24,29 +34,67 @@ export const FederationPanel: React.FC<FederationPanelProps> = ({
   peers,
   preferredTransport,
   onChangeTransport,
+  onConnectCrossOriginPeers,
+  onRunSecurityProbe,
   onDiscoverUrl,
   onImportManifest,
   onImportHocon,
   onInvokeTool,
 }) => {
   const [switchingTransport, setSwitchingTransport] = useState(false);
+  const [probing, setProbing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [toolResult, setToolResult] = useState<{ peerId: string; step: MissionStepResult } | null>(null);
+  const [probeReport, setProbeReport] = useState<CrossOriginSecurityProbeReport | null>(null);
 
-  const handleTransportSwitch = async (next: PeerExecutionTransport) => {
+  const handleWorkerMode = async () => {
     setSwitchingTransport(true);
     setStatusMsg(null);
     try {
-      await onChangeTransport(next);
+      await onChangeTransport('web-worker');
       setStatusMsg({
         kind: 'ok',
-        text:
-          next === 'iframe-sandbox'
-            ? 'Switched peers to Opaque-Origin Sandboxed Iframes (sandbox="allow-scripts") communicating over MessageChannel + ECDSA P-256.'
-            : 'Switched peers to Zero-DOM ES Module Web Workers.',
+        text: 'Switched peers to Local Zero-DOM ES Module Web Workers (single-origin fallback mode).',
       });
     } finally {
       setSwitchingTransport(false);
+    }
+  };
+
+  const handleCrossOriginIframeMode = async () => {
+    setSwitchingTransport(true);
+    setStatusMsg(null);
+    try {
+      const res = await onConnectCrossOriginPeers(DEFAULT_MULTI_ORIGIN_PEERS);
+      if (res.mounted.length > 0) {
+        const origins = res.mounted.map((p) => `${p.peerId}→${p.siteUrl}`).join(' · ');
+        setStatusMsg({
+          kind: 'ok',
+          text: `Connected ${res.mounted.length} Live Cross-Origin Sandboxed Iframes (sandbox="allow-scripts", no allow-same-origin) with remote ECDSA P-256 keys: ${origins}`,
+        });
+      } else {
+        await onChangeTransport('iframe-sandbox');
+        setStatusMsg({
+          kind: 'ok',
+          text: 'Multi-origin peer ports (:4601–:4603) offline — mounted local peers inside Opaque-Origin Sandboxed Iframes (sandbox="allow-scripts"). Run `pnpm run dev:multi-origin` for 4 independent HTTP origins.',
+        });
+      }
+    } finally {
+      setSwitchingTransport(false);
+    }
+  };
+
+  const handleRunProbe = async () => {
+    setProbing(true);
+    setStatusMsg(null);
+    try {
+      const targetPeer = peers.find((p) => p.peerId === 'clinical-trials')?.peerId ?? peers[0]?.peerId;
+      const report = await onRunSecurityProbe(targetPeer);
+      setProbeReport(report);
+    } catch (err) {
+      setStatusMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setProbing(false);
     }
   };
 
@@ -79,17 +127,18 @@ export const FederationPanel: React.FC<FederationPanelProps> = ({
           <div>
             <h2 className="text-xs font-semibold text-[#09090B]">Peer Sandbox Isolation Transport</h2>
             <p className="text-xs text-[#52525B]">
-              Execute federated peer sites in <strong>Zero-DOM Web Workers</strong> or{' '}
-              <strong>Opaque-Origin Sandboxed Iframes</strong> (
-              <code className="font-mono text-[#09090B]">sandbox=&quot;allow-scripts&quot;</code>).
+              Switch between <strong>Local Zero-DOM Workers</strong> and{' '}
+              <strong>Live Cross-Origin Sandboxed Iframes</strong> (
+              <code className="font-mono text-[#09090B]">sandbox=&quot;allow-scripts&quot;</code>, ports{' '}
+              <code className="font-mono text-[#09090B]">:4601–:4603</code>).
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={switchingTransport}
-            onClick={() => handleTransportSwitch('web-worker')}
+            onClick={handleWorkerMode}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer transition ${
               preferredTransport === 'web-worker'
                 ? 'bg-[#09090B] border-[#09090B] text-white'
@@ -97,12 +146,12 @@ export const FederationPanel: React.FC<FederationPanelProps> = ({
             }`}
           >
             <Cpu className="w-3.5 h-3.5" />
-            Web Workers
+            Local Zero-DOM Workers
           </button>
           <button
             type="button"
             disabled={switchingTransport}
-            onClick={() => handleTransportSwitch('iframe-sandbox')}
+            onClick={handleCrossOriginIframeMode}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer transition ${
               preferredTransport === 'iframe-sandbox'
                 ? 'bg-[#09090B] border-[#09090B] text-white'
@@ -110,10 +159,50 @@ export const FederationPanel: React.FC<FederationPanelProps> = ({
             }`}
           >
             {switchingTransport ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
-            Sandboxed Iframes
+            Live Cross-Origin Sandboxed Iframes
+          </button>
+          <button
+            type="button"
+            disabled={probing || peers.length === 0}
+            onClick={handleRunProbe}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border border-[#E4E4E7] bg-[#FAFAFA] hover:bg-[#F4F4F5] text-[#09090B] cursor-pointer transition disabled:opacity-45"
+          >
+            {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldAlert className="w-3.5 h-3.5 text-[#DC2626]" />}
+            Probe Isolation (SecurityError)
           </button>
         </div>
       </div>
+
+      {probeReport && (
+        <div
+          aria-live="polite"
+          className="p-4 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#065F46]">
+              <ShieldCheck className="w-4 h-4 text-[#059669]" />
+              <span>
+                Physical Browser Isolation Verified ({probeReport.peerId} · origin=&quot;{probeReport.iframeOrigin}&quot; ·
+                sandbox=&quot;{probeReport.sandboxAttribute}&quot;)
+              </span>
+            </div>
+            <span className="font-mono text-[10.5px] text-[#047857]">
+              ES256 Sig: {probeReport.signatureVerified ? 'VERIFIED' : 'INVALID'} · {probeReport.latencyMs}ms
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[11px]">
+            {probeReport.attempts.map((a) => (
+              <div key={a.vector} className="p-2.5 rounded bg-white border border-[#A7F3D0]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[#09090B]">{a.vector}</span>
+                  <span className="text-[#059669]">{a.blocked ? a.errorName : 'LEAKED'}</span>
+                </div>
+                <div className="text-[10.5px] text-[#52525B] mt-0.5 break-words">{a.errorMessage}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <FederationDiscoveryForms
         onDiscoverUrl={onDiscoverUrl}

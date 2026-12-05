@@ -34,6 +34,7 @@ const corsVercel = {
         { key: 'Access-Control-Allow-Origin', value: '*' },
         { key: 'Access-Control-Allow-Methods', value: 'GET, OPTIONS' },
         { key: 'Access-Control-Allow-Headers', value: 'Content-Type, X-OAW-Signature, X-OAW-Origin' },
+        { key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' },
       ],
     },
   ],
@@ -43,6 +44,7 @@ const corsCloudflareHeaders = `/*
   Access-Control-Allow-Origin: *
   Access-Control-Allow-Methods: GET, OPTIONS
   Access-Control-Allow-Headers: Content-Type, X-OAW-Signature, X-OAW-Origin
+  Cross-Origin-Resource-Policy: cross-origin
 `;
 
 const peerDirs = [
@@ -56,6 +58,7 @@ for (const peer of peerDirs) {
   mkdirSync(target, { recursive: true });
   cpSync(resolve(root, 'public/federation', peer.id), target, { recursive: true });
   cpSync(resolve(root, 'public/federation/peer-agent-runtime.js'), resolve(target, 'peer-agent-runtime.js'));
+  cpSync(resolve(root, 'public/peer-runtime.html'), resolve(target, 'peer-runtime.html'));
 
   // Rewrite relative ../peer-agent-runtime.js import to ./peer-agent-runtime.js for standalone root hosting
   const htmlPath = resolve(target, 'index.html');

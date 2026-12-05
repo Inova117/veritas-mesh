@@ -1,5 +1,12 @@
 import { createSignedEnvelope, type AuditChain, type NodeCryptoIdentity } from './crypto';
-import type { AgentNetworkManifest, CapabilityGrant, MissionReport, VerifiableProofBundle } from './schema';
+import type {
+  AgentNetworkManifest,
+  CapabilityGrant,
+  CrossOriginSecurityProbeReport,
+  DiscoveredPeer,
+  MissionReport,
+  VerifiableProofBundle,
+} from './schema';
 import { scanForPromptInjection, type SlyDataVault } from './security';
 
 export interface ExternalRpcRequest {
@@ -19,6 +26,10 @@ export interface ExternalBridgeHost {
   verifyAuditChain: () => Promise<{ valid: boolean; checkedCount: number; brokenAtSeq?: number; headHash: string }>;
   runMission: (input: { goal: string; simulateAttack?: boolean }) => Promise<MissionReport>;
   exportProofBundle: () => VerifiableProofBundle;
+  connectCrossOriginPeers?: (
+    origins?: Record<string, string>,
+  ) => Promise<{ mounted: DiscoveredPeer[]; errors: string[] }>;
+  runIframeSecurityProbe?: (peerId?: string) => Promise<CrossOriginSecurityProbeReport>;
   getSnapshot: () => unknown;
   auditChain: AuditChain;
   slyVault: SlyDataVault;
@@ -199,6 +210,9 @@ export class ExternalAgentBridge {
           origin: 'window.__OAW_AGENT_NETWORK__',
         }),
       exportProofBundle: () => this.host.exportProofBundle(),
+      connectCrossOriginPeers: (origins?: Record<string, string>) =>
+        this.host.connectCrossOriginPeers?.(origins),
+      runIframeSecurityProbe: (peerId?: string) => this.host.runIframeSecurityProbe?.(peerId),
       getSnapshot: () => this.host.getSnapshot(),
     };
 

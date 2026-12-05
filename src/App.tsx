@@ -293,6 +293,8 @@ export function App() {
                 peers={snapshot.peers}
                 preferredTransport={snapshot.preferredTransport}
                 onChangeTransport={(t) => meshRuntime.setPreferredTransport(t)}
+                onConnectCrossOriginPeers={(origins) => meshRuntime.connectCrossOriginPeers(origins)}
+                onRunSecurityProbe={(peerId) => meshRuntime.runIframeSecurityProbe(peerId)}
                 onDiscoverUrl={(url) => meshRuntime.discoverExternalUrl(url)}
                 onImportManifest={(text) => meshRuntime.importPastedManifest(text, false)}
                 onImportHocon={(text) => meshRuntime.importNeuroSanHocon(text, false)}

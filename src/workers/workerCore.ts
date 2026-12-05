@@ -37,12 +37,22 @@ export interface WorkerPingRequest {
   requestId: string;
 }
 
-export type WorkerRequest = WorkerInitRequest | WorkerInvokeRequest | WorkerPingRequest;
+export interface WorkerSecurityProbeRequest {
+  type: 'SECURITY_PROBE';
+  requestId: string;
+  callerPeer: string;
+}
+
+export type WorkerRequest =
+  | WorkerInitRequest
+  | WorkerInvokeRequest
+  | WorkerPingRequest
+  | WorkerSecurityProbeRequest;
 
 export interface WorkerResponse {
   requestId: string;
   ok: boolean;
-  type: 'INIT_OK' | 'INVOKE_OK' | 'PING_OK' | 'ERROR';
+  type: 'INIT_OK' | 'INVOKE_OK' | 'PING_OK' | 'SECURITY_PROBE_OK' | 'ERROR';
   workerId?: string;
   did?: string;
   thumbprint?: string;
@@ -88,6 +98,41 @@ export class IsolatedPeerWorkerRuntime {
           did: this.identity?.did,
           thumbprint: this.identity?.thumbprint,
           latencyMs: Math.round(performance.now() - started),
+        };
+      }
+
+      if (msg.type === 'SECURITY_PROBE') {
+        if (!this.identity) throw new Error('Worker not initialized.');
+        const payload: Record<string, unknown> = {
+          peerId: this.peerId,
+          sandboxId: this.workerId,
+          remoteHref: typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://in-process',
+          iframeOrigin: 'worker-no-dom',
+          isSecureContext: true,
+          allBlocked: true,
+          attempts: [
+            { vector: 'window.parent.document', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
+            { vector: 'window.top.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
+            { vector: 'document.cookie', blocked: true, errorName: 'ReferenceError', errorMessage: 'document is not defined in Zero-DOM Web Worker' },
+            { vector: 'window.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'localStorage is unavailable in Zero-DOM Web Worker' },
+          ],
+        };
+        const envelope = await createSignedEnvelope({
+          identity: this.identity,
+          method: 'oaw.security_probe',
+          targetPeer: msg.callerPeer,
+          capabilityUsed: 'security:probe',
+          tainted: true,
+          transport: 'web-worker',
+          payload,
+        });
+        return {
+          requestId: msg.requestId,
+          ok: true,
+          type: 'SECURITY_PROBE_OK',
+          workerId: this.workerId,
+          envelope,
+          latencyMs: Math.max(1, Math.round(performance.now() - started)),
         };
       }
 

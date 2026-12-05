@@ -163,3 +163,26 @@ export interface ByokConfig {
   persistInSession: boolean;
   fallbackToBuiltin: boolean;
 }
+
+export interface CrossOriginProbeAttempt {
+  vector: 'window.parent.document' | 'window.top.localStorage' | 'document.cookie' | 'window.localStorage';
+  blocked: boolean;
+  errorName: string;
+  errorMessage: string;
+}
+
+export interface CrossOriginSecurityProbeReport {
+  peerId: string;
+  sandboxId: string;
+  remoteHref: string;
+  iframeOrigin: string;
+  isSecureContext: boolean;
+  sandboxAttribute: string;
+  allBlocked: boolean;
+  signatureVerified: boolean;
+  peerThumbprint: string;
+  envelopeId?: string;
+  latencyMs: number;
+  probedAt: string;
+  attempts: CrossOriginProbeAttempt[];
+}

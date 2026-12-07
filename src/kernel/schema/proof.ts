@@ -18,8 +18,9 @@ export interface PlannedStep {
 export interface ExecutionPlan {
   planId: string;
   plannerMode: 'byok-llm-dag' | 'semantic-deterministic-dag';
-  status?: 'planned' | 'no_capable_peer';
+  status?: 'planned' | 'no_capable_peer' | 'missing_parameters';
   refusalReason?: string;
+  missingParameters?: string[];
   goal: string;
   extractedEntities: {
     clinicalCondition?: string;
@@ -52,7 +53,7 @@ export interface MissionStepResult {
 
 export interface MissionReport {
   missionId: string;
-  status?: 'completed' | 'no_capable_peer' | 'partial_denied';
+  status?: 'completed' | 'no_capable_peer' | 'missing_parameters' | 'partial_denied' | 'partial_failure';
   goal: string;
   startedAt: string;
   completedAt: string;

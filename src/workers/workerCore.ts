@@ -213,7 +213,25 @@ export class IsolatedPeerWorkerRuntime {
     args: Record<string, unknown>,
     simulateAttack: boolean,
   ): Promise<Record<string, unknown>> {
-    // 0. Clinical Trials & FDA Sovereign Peer — Live ClinicalTrials.gov API v2 & OpenFDA (ZERO PHI transmitted!)
+    // 0A. ALWAYS route external MCP Streamable HTTP / explicit external endpoint_url peers FIRST
+    // (NEVER intercept a remote MCP server's tool with a built-in local handler!)
+    const declaredTools = this.manifest?.agents.flatMap((a) => a.tools ?? []) ?? [];
+    const matchedTool = declaredTools.find((t) => t.name === toolName);
+    if (
+      matchedTool?.mcp_endpoint_url ||
+      matchedTool?.endpoint_url ||
+      this.manifest?.webmcp?.protocol === 'mcp-streamable-http'
+    ) {
+      return executeExternalOrManifestTool({
+        peerId: this.peerId,
+        workerId: this.workerId,
+        manifest: this.manifest,
+        toolName,
+        args,
+      });
+    }
+
+    // 0B. Clinical Trials & FDA Sovereign Peer — Live ClinicalTrials.gov API v2 & OpenFDA (ZERO PHI transmitted!)
     if (toolName === 'clinical.search_trials') {
       const trials = await searchClinicalTrialsLive({
         condition: String(args.condition ?? 'non-small cell lung cancer'),
@@ -252,7 +270,6 @@ export class IsolatedPeerWorkerRuntime {
       const schemaValid = Boolean(args.schema_valid ?? true);
       const defaultDeny = Boolean(args.default_deny ?? true);
       const taintTracking = Boolean(args.taint_tracking ?? true);
-      const zeroDomSandbox = Boolean(args.zero_dom_sandbox ?? true);
 
       // Extract domain from did:web:<domain> or network_id for real Cloudflare DoH lookup
       const didDomain = targetDid.startsWith('did:web:')
@@ -269,9 +286,8 @@ export class IsolatedPeerWorkerRuntime {
       // Verifiable cryptographic/DNS trust basis ONLY (zero self-declared score inflation)
       const breakdown = {
         did_web_key_pinned: didWebPinned ? 0.5 : 0.0,
-        live_doh_reachable: doh.source === 'cloudflare-doh-live' && doh.hasRecords ? 0.25 : 0.0,
-        dnssec_ad_validated: doh.source === 'cloudflare-doh-live' && doh.dnssecValidated ? 0.15 : 0.0,
-        zero_dom_sandbox_verified: zeroDomSandbox && isIsolatedWorkerRealm ? 0.1 : 0.0,
+        live_doh_reachable: doh.source === 'cloudflare-doh-live' && doh.hasRecords ? 0.3 : 0.0,
+        dnssec_ad_validated: doh.source === 'cloudflare-doh-live' && doh.dnssecValidated ? 0.2 : 0.0,
       };
 
       const trustScore = Number(

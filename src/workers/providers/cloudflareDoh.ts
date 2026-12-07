@@ -14,6 +14,10 @@ export interface DohResolutionResult {
 
 const dohCache = new BoundedLruMap<string, DohResolutionResult>(128);
 
+export function clearDohCache(): void {
+  dohCache.clear();
+}
+
 /**
  * Resolve did:web domain over live Cloudflare DNS-over-HTTPS (CORS JSON, zero key).
  */

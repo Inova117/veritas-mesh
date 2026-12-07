@@ -34,6 +34,7 @@ export interface ToolDefinition {
   read_only?: boolean;
   endpoint_url?: string;
   mcp_endpoint_url?: string;
+  a2a_endpoint_url?: string;
   http_method?: 'GET' | 'POST';
   input_schema: Record<string, unknown>;
   output_schema?: Record<string, unknown>;

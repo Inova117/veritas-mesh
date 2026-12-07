@@ -214,6 +214,8 @@ export function validateAgentNetworkManifest(raw: unknown): ManifestValidationRe
             required_capability: String(t.required_capability ?? capabilities[0] ?? `${networkIdRaw}:invoke`),
             read_only: typeof t.read_only === 'boolean' ? t.read_only : true,
             endpoint_url: typeof t.endpoint_url === 'string' ? t.endpoint_url : undefined,
+            mcp_endpoint_url: typeof t.mcp_endpoint_url === 'string' ? t.mcp_endpoint_url : undefined,
+            a2a_endpoint_url: typeof t.a2a_endpoint_url === 'string' ? t.a2a_endpoint_url : undefined,
             http_method: t.http_method === 'POST' ? 'POST' : t.http_method === 'GET' ? 'GET' : undefined,
             input_schema: isPlainObject(t.input_schema) ? t.input_schema : { type: 'object', properties: {} },
             output_schema: isPlainObject(t.output_schema) ? t.output_schema : undefined,

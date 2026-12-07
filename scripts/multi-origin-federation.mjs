@@ -229,14 +229,32 @@ async function executeLiveMcpOrA2aTool(peerId, did, toolName, args = {}) {
   return { peer: peerId, did, tool: toolName, status: 'unsupported_tool', data_source: 'upstream_unavailable' };
 }
 
+function extractA2aClinicalCondition(text) {
+  const patterns = [
+    [/\bher2[- ]positive breast cancer\b/i, 'HER2-positive breast cancer'],
+    [/\btriple[- ]negative breast cancer\b/i, 'triple negative breast cancer'],
+    [/\bbreast cancer\b/i, 'breast cancer'],
+    [/\btype\s*2\s*diabetes\b/i, 'type 2 diabetes'],
+    [/\btype\s*1\s*diabetes\b/i, 'type 1 diabetes'],
+    [/\bchronic lymphocytic leukemia\b|\bcll\b/i, 'chronic lymphocytic leukemia'],
+    [/\bacute myeloid leukemia\b|\baml\b/i, 'acute myeloid leukemia'],
+    [/\bmelanoma\b/i, 'melanoma'],
+    [/\bglioblastoma\b/i, 'glioblastoma'],
+    [/\bpancreatic cancer\b/i, 'pancreatic cancer'],
+    [/\bnon-small cell lung cancer\b|\bnsclc\b|\blung cancer\b/i, 'non-small cell lung cancer'],
+  ];
+  for (const [re, canonical] of patterns) {
+    if (re.test(text)) return canonical;
+  }
+  const m = text.match(/(?:trials?\s+(?:for|in)\s+)([a-zA-Z0-9\s-]{3,40}?)(?:\s+(?:and|with|using|,|\.)|$)/i);
+  return m?.[1]?.trim() || 'non-small cell lung cancer';
+}
+
 async function createPeerServer(peer, hubOrigin) {
   const rootIdentity = await mintOriginRootIdentity(peer.origin);
-  const attestToken = bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
   const rawPeerRuntimeHtml = readFileSync(path.join(PUBLIC_DIR, 'peer-runtime.html'), 'utf8');
-  const peerRuntimeHtml = rawPeerRuntimeHtml.replace(
-    '</head>',
-    `<script>window.__OAW_ATTEST_TOKEN__=${JSON.stringify(attestToken)};</script></head>`,
-  );
+  const pendingAttestNonces = new Map();
+  const a2aTasks = new Map();
   const peerRuntimeJs = readFileSync(path.join(PUBLIC_DIR, 'federation', 'peer-agent-runtime.js'), 'utf8');
   const peerIndexHtml = readFileSync(path.join(peer.dir, 'index.html'), 'utf8').replace(
     '../peer-agent-runtime.js',
@@ -340,15 +358,24 @@ async function createPeerServer(peer, hubOrigin) {
       return;
     }
 
-    // Cryptographically sign ONLY this peer origin's own sandboxed iframe session key (requires origin-bound token!)
+    // Cryptographically sign ONLY this peer origin's own sandboxed iframe session key
+    // Requires non-empty allowlisted Origin + single-use 30s server-issued nonce (consumed on first use!)
     if (reqPath === '/oaw/attest-session' && req.method === 'POST') {
       const providedToken = String(req.headers['x-oaw-attest-token'] ?? '');
-      const originAllowed = !reqOrigin || reqOrigin === peer.origin || reqOrigin === 'null';
-      if (!originAllowed || providedToken !== attestToken) {
-        res.writeHead(403, { ...attestCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'INVALID_ATTESTATION_TOKEN_OR_ORIGIN' }));
+      const expiresAt = pendingAttestNonces.get(providedToken);
+      const tokenValid = Boolean(providedToken && expiresAt && Date.now() <= expiresAt);
+      const originAllowed = Boolean(reqOrigin) && (reqOrigin === peer.origin || (reqOrigin === 'null' && tokenValid));
+      const strictCors = {
+        ...baseHeaders,
+        'Access-Control-Allow-Origin': originAllowed ? reqOrigin : peer.origin,
+      };
+      if (!originAllowed || !tokenValid) {
+        res.writeHead(403, { ...strictCors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'INVALID_OR_EXPIRED_ATTESTATION_NONCE_OR_ORIGIN' }));
         return;
       }
+      // Single-use nonce: consume immediately so replays always fail!
+      pendingAttestNonces.delete(providedToken);
       try {
         const body = await readJsonBody(req);
         const now = Date.now();
@@ -366,25 +393,33 @@ async function createPeerServer(peer, hubOrigin) {
           rootIdentity.keyPair.privateKey,
           encoder.encode(canonicalJson(attestationCore)),
         );
-        res.writeHead(200, { ...attestCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { ...strictCors, 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ...attestationCore, signature: bytesToBase64Url(new Uint8Array(sigBuf)) }));
       } catch (err) {
-        res.writeHead(400, { ...attestCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(400, { ...strictCors, 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
       }
       return;
     }
 
-    // Real MCP Streamable HTTP endpoint (initialize, notifications/initialized, tools/list, live tools/call)
+    // MCP Streamable HTTP: GET /mcp is not supported as SSE stream -> 405 Method Not Allowed with Allow: POST, OPTIONS
+    if (reqPath === '/mcp' && req.method !== 'POST') {
+      res.writeHead(405, {
+        ...baseHeaders,
+        Allow: 'POST, OPTIONS',
+        'Content-Type': 'application/json; charset=utf-8',
+      });
+      res.end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED', allow: ['POST', 'OPTIONS'] }));
+      return;
+    }
+
+    // Real MCP Streamable HTTP endpoint (initialize, notifications/initialized, strict Mcp-Session-Id on tools/list & live tools/call)
     if (reqPath === '/mcp' && req.method === 'POST') {
       try {
         const rpc = await readJsonBody(req);
         const rpcId = rpc.id ?? 1;
-        if (rpc.method === 'notifications/initialized') {
-          res.writeHead(202, baseHeaders);
-          res.end();
-          return;
-        }
+        const incomingSession = String(req.headers['mcp-session-id'] ?? '').trim();
+
         if (rpc.method === 'initialize') {
           const sessionId = `mcp_${peer.id}_${bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(8)))}`;
           mcpSessions.add(sessionId);
@@ -406,8 +441,26 @@ async function createPeerServer(peer, hubOrigin) {
           );
           return;
         }
+
+        // Strict MCP Streamable HTTP session enforcement for all post-initialize methods
+        if (!incomingSession) {
+          res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32000, message: 'MISSING_MCP_SESSION_ID: Call initialize first and pass Mcp-Session-Id header.' } }));
+          return;
+        }
+        if (!mcpSessions.has(incomingSession)) {
+          res.writeHead(401, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: 'INVALID_MCP_SESSION_ID: Unknown or expired Mcp-Session-Id.' } }));
+          return;
+        }
+
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202, baseHeaders);
+          res.end();
+          return;
+        }
         if (rpc.method === 'tools/list') {
-          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Mcp-Session-Id': incomingSession });
           res.end(
             JSON.stringify({
               jsonrpc: '2.0',
@@ -427,12 +480,12 @@ async function createPeerServer(peer, hubOrigin) {
           const toolName = String(rpc.params?.name ?? '');
           const matched = declaredTools.find((t) => t.name === toolName);
           if (!matched) {
-            res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+            res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Mcp-Session-Id': incomingSession });
             res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unknown MCP tool "${toolName}"` } }));
             return;
           }
           const executionResult = await executeLiveMcpOrA2aTool(peer.id, rootIdentity.did, toolName, rpc.params?.arguments ?? {});
-          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Mcp-Session-Id': incomingSession });
           res.end(
             JSON.stringify({
               jsonrpc: '2.0',
@@ -454,39 +507,47 @@ async function createPeerServer(peer, hubOrigin) {
       return;
     }
 
-    // Real A2A JSON-RPC 2.0 endpoint (`message/send`) wired to `/.well-known/agent.json`
+    // Real A2A JSON-RPC 2.0 endpoint (`message/send` + `tasks/get`) wired to `/.well-known/agent.json`
     if (reqPath === '/a2a' && req.method === 'POST') {
       try {
         const rpc = await readJsonBody(req);
         const rpcId = rpc.id ?? 1;
+        if (rpc.method === 'tasks/get') {
+          const taskId = String(rpc.params?.id ?? '');
+          const stored = a2aTasks.get(taskId);
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          if (!stored) {
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: `Task "${taskId}" not found.` } }));
+          } else {
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: stored }));
+          }
+          return;
+        }
         if (rpc.method === 'message/send') {
           const parts = rpc.params?.message?.parts ?? [];
           const textPart = parts.find((p) => p?.kind === 'text' || typeof p?.text === 'string');
           const userText = String(textPart?.text ?? '');
           const firstTool = declaredTools[0]?.name ?? '';
           const args = firstTool === 'clinical.search_trials'
-            ? { condition: userText || 'non-small cell lung cancer', page_size: 2 }
+            ? { condition: extractA2aClinicalCondition(userText), page_size: 2 }
             : firstTool === 'nanda.resolve_agent_facts'
               ? { network_id: userText || 'openagenticweb.org' }
               : { co2_kg: 40, cap_kg: 120 };
           const execResult = await executeLiveMcpOrA2aTool(peer.id, rootIdentity.did, firstTool, args);
-          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: rpcId,
-              result: {
-                id: `task_${Date.now()}`,
-                status: { state: 'completed', timestamp: new Date().toISOString() },
-                artifacts: [
-                  {
-                    name: `${peer.id}:${firstTool}`,
-                    parts: [{ kind: 'data', data: execResult }],
-                  },
-                ],
+          const taskId = `task_${peer.id}_${bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(6)))}`;
+          const taskRecord = {
+            id: taskId,
+            status: { state: 'completed', timestamp: new Date().toISOString() },
+            artifacts: [
+              {
+                name: `${peer.id}:${firstTool}`,
+                parts: [{ kind: 'data', data: execResult }],
               },
-            }),
-          );
+            ],
+          };
+          a2aTasks.set(taskId, taskRecord);
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: taskRecord }));
           return;
         }
         res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
@@ -499,8 +560,15 @@ async function createPeerServer(peer, hubOrigin) {
     }
 
     if (reqPath === '/peer-runtime.html') {
-      res.writeHead(200, { ...baseHeaders, 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(peerRuntimeHtml);
+      // Mint a fresh single-use 30-second attestation nonce for this specific iframe mount
+      const singleUseNonce = bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+      pendingAttestNonces.set(singleUseNonce, Date.now() + 30_000);
+      const htmlWithNonce = rawPeerRuntimeHtml.replace(
+        '</head>',
+        `<script>window.__OAW_ATTEST_TOKEN__=${JSON.stringify(singleUseNonce)};</script></head>`,
+      );
+      res.writeHead(200, { ...baseHeaders, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(htmlWithNonce);
       return;
     }
 

@@ -1,7 +1,7 @@
 {
   "name": "Veritas Mesh — Open Agentic Web Kernel",
   "description": "Cryptographic browser-native agent runtime coordinating Zero-PHI Clinical Trial Matching (ClinicalTrials.gov API v2 + OpenFDA) with non-extractable ES256 keys, cross-origin sandboxed iframes, and signed SHA-256 audit chains.",
-  "url": "https://veritas-mesh.openagenticweb.org",
+  "url": "/a2a",
   "version": "1.0.0",
   "protocolVersion": "0.2.5",
   "capabilities": {

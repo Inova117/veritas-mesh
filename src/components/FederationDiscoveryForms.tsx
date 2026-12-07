@@ -48,6 +48,7 @@ const SAMPLE_EXTERNAL_LIVE_API_MANIFEST = JSON.stringify(
 
 interface FederationDiscoveryFormsProps {
   onDiscoverUrl: (url: string) => Promise<DiscoveredPeer>;
+  onConnectMcpServer?: (endpointUrl: string) => Promise<DiscoveredPeer>;
   onImportManifest: (jsonText: string) => Promise<DiscoveredPeer>;
   onImportHocon: (hoconText: string) => Promise<DiscoveredPeer>;
   onStatus: (status: { kind: 'ok' | 'err'; text: string } | null) => void;
@@ -55,14 +56,35 @@ interface FederationDiscoveryFormsProps {
 
 export const FederationDiscoveryForms: React.FC<FederationDiscoveryFormsProps> = ({
   onDiscoverUrl,
+  onConnectMcpServer,
   onImportManifest,
   onImportHocon,
   onStatus,
 }) => {
   const [urlInput, setUrlInput] = useState('');
+  const [mcpUrlInput, setMcpUrlInput] = useState('');
   const [importMode, setImportMode] = useState<'json' | 'hocon'>('json');
   const [importText, setImportText] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const handleConnectMcp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mcpUrlInput.trim() || !onConnectMcpServer) return;
+    setBusy(true);
+    onStatus(null);
+    try {
+      const peer = await onConnectMcpServer(mcpUrlInput.trim());
+      onStatus({
+        kind: 'ok',
+        text: `Connected live MCP Streamable HTTP server "${peer.name}" (${peer.manifest.agents[0]?.tools?.length ?? 0} tools discovered via initialize + tools/list, default-deny).`,
+      });
+      setMcpUrlInput('');
+    } catch (err) {
+      onStatus({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleDiscover = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,6 +154,37 @@ export const FederationDiscoveryForms: React.FC<FederationDiscoveryFormsProps> =
             Discover
           </button>
         </div>
+
+        {onConnectMcpServer && (
+          <div className="pt-3 border-t border-[#E4E4E7] space-y-2">
+            <div className="text-xs font-semibold text-[#09090B]">
+              Connect External MCP Server (Streamable HTTP)
+            </div>
+            <p className="text-[11px] text-[#52525B]">
+              Runs live <code className="font-mono text-[#09090B]">initialize</code> →{' '}
+              <code className="font-mono text-[#09090B]">notifications/initialized</code> →{' '}
+              <code className="font-mono text-[#09090B]">tools/list</code> (JSON or SSE) and mounts tools in default-deny.
+            </p>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={mcpUrlInput}
+                onChange={(e) => setMcpUrlInput(e.target.value)}
+                aria-label="External MCP Streamable HTTP endpoint URL"
+                placeholder="http://127.0.0.1:4601/mcp or https://mcp.example.com/mcp"
+                className="flex-1 px-3 py-2 rounded-md bg-[#FAFAFA] border border-[#E4E4E7] text-xs font-mono text-[#09090B] focus:outline-none focus:bg-white focus:border-[#09090B]"
+              />
+              <button
+                type="button"
+                disabled={busy || !mcpUrlInput.trim()}
+                onClick={(e) => void handleConnectMcp(e)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#0055FF] hover:bg-[#0044CC] text-white text-xs font-medium cursor-pointer disabled:opacity-45 whitespace-nowrap"
+              >
+                Connect MCP
+              </button>
+            </div>
+          </div>
+        )}
       </form>
 
       <div className="p-4 rounded-md border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] space-y-3">

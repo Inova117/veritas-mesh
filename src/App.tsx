@@ -207,6 +207,7 @@ export function App() {
                 onConnectCrossOriginPeers={(origins) => meshRuntime.connectCrossOriginPeers(origins)}
                 onRunSecurityProbe={(peerId) => meshRuntime.runIframeSecurityProbe(peerId)}
                 onDiscoverUrl={(url) => meshRuntime.discoverExternalUrl(url)}
+                onConnectMcpServer={(url) => meshRuntime.discoverMcpServer(url, false)}
                 onImportManifest={(text) => meshRuntime.importPastedManifest(text, false)}
                 onImportHocon={(text) => meshRuntime.importNeuroSanHocon(text, false)}
                 onInvokeTool={(params) => meshRuntime.invokePeerTool(params)}

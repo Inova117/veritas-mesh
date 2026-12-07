@@ -77,13 +77,62 @@ try {
         `Expected CORP cross-origin on ${origin}${ep}`,
       );
     }
-    // Verify real MCP Streamable HTTP endpoint (initialize + tools/list + tools/call)
-    const mcpList = await fetch(`${origin}/mcp`, {
+    // Verify /oaw/attest-session REJECTS unauthorized cross-origin/unauthenticated requests (HTTP 403!)
+    const unauthAttest = await fetch(`${origin}/oaw/attest-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.attacker.test' },
+      body: JSON.stringify({ peerId, sessionThumbprint: 'forged' }),
+    });
+    assert.equal(unauthAttest.status, 403, `Expected 403 on unauthorized ${origin}/oaw/attest-session`);
+    assert.notEqual(unauthAttest.headers.get('access-control-allow-origin'), '*', `Attestation endpoint ${origin}/oaw/attest-session must NOT use wildcard CORS`);
+
+    // Verify real MCP Streamable HTTP endpoint (initialize + Mcp-Session-Id + notifications/initialized + tools/list + live tools/call)
+    const mcpInitRes = await fetch(`${origin}/mcp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    });
+    const mcpSessionId = mcpInitRes.headers.get('mcp-session-id');
+    assert.ok(mcpSessionId, `Expected Mcp-Session-Id header from ${origin}/mcp initialize`);
+    const mcpNotif = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': mcpSessionId },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
+    });
+    assert.equal(mcpNotif.status, 202, `Expected 202 on ${origin}/mcp notifications/initialized`);
+
+    const mcpList = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': mcpSessionId },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     }).then((r) => r.json());
     assert.ok(Array.isArray(mcpList.result?.tools) && mcpList.result.tools.length >= 1, `Expected MCP tools/list >= 1 on ${origin}/mcp`);
+
+    if (peerId === 'climate-compute') {
+      const mcpCall = await fetch(`${origin}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': mcpSessionId },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'climate.verify_budget', arguments: { co2_kg: 45, cap_kg: 120 } },
+        }),
+      }).then((r) => r.json());
+      assert.equal(mcpCall.result?.structuredContent?.within_carbon_cap, true, 'MCP live tools/call must execute real tool logic');
+
+      const a2aRes = await fetch(`${origin}/a2a`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'message/send',
+          params: { message: { role: 'user', parts: [{ kind: 'text', text: 'Verify carbon cap' }] } },
+        }),
+      }).then((r) => r.json());
+      assert.equal(a2aRes.result?.status?.state, 'completed', 'A2A POST /a2a message/send must complete with live artifacts');
+    }
 
     originHeaderChecks.push({ peerId, origin, cors: '*', corp: 'cross-origin', status: 200, mcpTools: mcpList.result.tools.length });
   }

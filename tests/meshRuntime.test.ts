@@ -371,7 +371,9 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
     });
 
     const bundle = await runtime.exportProofBundle();
-    const pinnedKeys = runtime.getPinnedPublicKeys();
+    // Degraded in-process peers are excluded from getPinnedPublicKeys() by default (fail-closed!)
+    expect(Object.keys(runtime.getPinnedPublicKeys())).toEqual(['veritas-mesh.hub']);
+    const pinnedKeys = runtime.getPinnedPublicKeys({ includeDegradedTestKeys: true });
 
     // Without external trusted keys, self-contained bundles MUST fail (no circular trust!)
     const unpinnedReport = await verifyProofBundle(bundle);
@@ -409,7 +411,7 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
 
     try {
       writeFileSync(validPath, JSON.stringify(bundle, null, 2), 'utf8');
-      writeFileSync(keysPath, JSON.stringify(runtime.getPinnedPublicKeys(), null, 2), 'utf8');
+      writeFileSync(keysPath, JSON.stringify(runtime.getPinnedPublicKeys({ includeDegradedTestKeys: true }), null, 2), 'utf8');
       const cliOut = execFileSync(
         process.execPath,
         [resolve(rootDir, 'scripts/verify-proof.mjs'), validPath, '--trusted-keys', keysPath],

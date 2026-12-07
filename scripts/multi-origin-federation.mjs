@@ -50,6 +50,10 @@ function bytesToBase64Url(bytes) {
   return Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function bytesToHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function sha256Hex(str) {
   const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(str));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -157,9 +161,82 @@ function createHubServer(hubOrigin) {
   });
 }
 
+async function executeLiveMcpOrA2aTool(peerId, did, toolName, args = {}) {
+  if (toolName === 'clinical.search_trials') {
+    const cond = String(args.condition || 'non-small cell lung cancer');
+    const pageSize = Math.min(5, Math.max(1, Number(args.page_size || 3)));
+    const url = `https://clinicaltrials.gov/api/v2/studies?query.cond=${encodeURIComponent(cond)}&filter.overallStatus=RECRUITING&pageSize=${pageSize}&format=json`;
+    try {
+      const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(4500) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      const studies = (d.studies || []).map((s) => ({
+        nct_id: s.protocolSection?.identificationModule?.nctId || 'UNKNOWN',
+        title: s.protocolSection?.identificationModule?.briefTitle || 'Untitled',
+        status: s.protocolSection?.statusModule?.overallStatus || 'RECRUITING',
+      }));
+      return { peer: peerId, did, tool: toolName, condition: cond, phi_transmitted: false, studies, data_source: 'clinicaltrials-gov-v2-live', provenance_url: url };
+    } catch (err) {
+      return { peer: peerId, did, tool: toolName, data_source: 'upstream_unavailable', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  if (toolName === 'clinical.check_drug_safety') {
+    const drug = String(args.drug_name || 'osimertinib').toLowerCase();
+    const url = `https://api.fda.gov/drug/label.json?search=openfda.generic_name:${encodeURIComponent(drug)}&limit=1`;
+    try {
+      const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(4500) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      const rec = d.results?.[0];
+      return {
+        peer: peerId, did, tool: toolName, drug_name: drug,
+        boxed_warning: String(rec?.boxed_warning?.[0] || 'No boxed warning listed').slice(0, 240),
+        data_source: rec ? 'openfda-label-live' : 'upstream_unavailable',
+        provenance_url: url,
+      };
+    } catch (err) {
+      return { peer: peerId, did, tool: toolName, data_source: 'upstream_unavailable', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  if (toolName === 'nanda.resolve_agent_facts') {
+    const domain = String(args.network_id || 'openagenticweb.org');
+    const url = `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=TXT`;
+    try {
+      const r = await fetch(url, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(4500) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = await r.json();
+      return { peer: peerId, did, tool: toolName, domain, dns_status: d.Status, dnssec_ad: Boolean(d.AD), txt_count: (d.Answer || []).length, data_source: 'cloudflare-doh-live', provenance_url: url };
+    } catch (err) {
+      return { peer: peerId, did, tool: toolName, data_source: 'upstream_unavailable', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  if (toolName === 'climate.verify_budget') {
+    const co2Kg = Number(args.co2_kg ?? 0);
+    const capKg = Math.max(1, Number(args.cap_kg ?? 120));
+    return { peer: peerId, did, tool: toolName, co2_kg: co2Kg, cap_kg: capKg, within_carbon_cap: co2Kg <= capKg, utilization_pct: Number(((co2Kg / capKg) * 100).toFixed(1)), data_source: 'deterministic-carbon-accounting' };
+  }
+  if (toolName === 'compute.audit_policy') {
+    const lic = String(args.license || '').trim();
+    const osi = ['Apache-2.0', 'MIT', 'BSD-3-Clause', 'MPL-2.0', 'GPL-3.0'].includes(lic);
+    const jur = String(args.jurisdiction || '');
+    return {
+      peer: peerId, did, tool: toolName, spdx_license: lic || 'UNSPECIFIED', osi_approved: osi,
+      gdpr_art28_ready: !jur.includes('$sly:') && /\b(eu|gdpr|eea)\b/i.test(jur),
+      verdict: !lic || !osi ? 'UNVERIFIED_LICENSE' : 'COMPLIANT',
+      data_source: 'deterministic-spdx-catalog',
+    };
+  }
+  return { peer: peerId, did, tool: toolName, status: 'unsupported_tool', data_source: 'upstream_unavailable' };
+}
+
 async function createPeerServer(peer, hubOrigin) {
   const rootIdentity = await mintOriginRootIdentity(peer.origin);
-  const peerRuntimeHtml = readFileSync(path.join(PUBLIC_DIR, 'peer-runtime.html'), 'utf8');
+  const attestToken = bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  const rawPeerRuntimeHtml = readFileSync(path.join(PUBLIC_DIR, 'peer-runtime.html'), 'utf8');
+  const peerRuntimeHtml = rawPeerRuntimeHtml.replace(
+    '</head>',
+    `<script>window.__OAW_ATTEST_TOKEN__=${JSON.stringify(attestToken)};</script></head>`,
+  );
   const peerRuntimeJs = readFileSync(path.join(PUBLIC_DIR, 'federation', 'peer-agent-runtime.js'), 'utf8');
   const peerIndexHtml = readFileSync(path.join(peer.dir, 'index.html'), 'utf8').replace(
     '../peer-agent-runtime.js',
@@ -167,6 +244,7 @@ async function createPeerServer(peer, hubOrigin) {
   );
   const agentNetwork = JSON.parse(readFileSync(path.join(peer.dir, 'agent-network.json'), 'utf8'));
   const declaredTools = (agentNetwork.agents ?? []).flatMap((a) => a.tools ?? []);
+  const mcpSessions = new Set();
 
   const didDocument = JSON.stringify(
     {
@@ -191,7 +269,7 @@ async function createPeerServer(peer, hubOrigin) {
     {
       name: agentNetwork.name,
       description: agentNetwork.description,
-      url: peer.origin,
+      url: `${peer.origin}/a2a`,
       version: '1.0.0',
       protocolVersion: '0.2.5',
       capabilities: { streaming: false, pushNotifications: false },
@@ -213,6 +291,7 @@ async function createPeerServer(peer, hubOrigin) {
       did: rootIdentity.did,
       did_document_url: `${peer.origin}/.well-known/did.json`,
       a2a_agent_card_url: `${peer.origin}/.well-known/agent.json`,
+      a2a_endpoint_url: `${peer.origin}/a2a`,
       mcp_endpoint_url: `${peer.origin}/mcp`,
       manifest_url: `${peer.origin}/agent-manifest.json`,
       network_url: `${peer.origin}/agent-network.json`,
@@ -226,8 +305,8 @@ async function createPeerServer(peer, hubOrigin) {
   const baseHeaders = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-OAW-Signature, X-OAW-Origin',
-    'Access-Control-Expose-Headers': 'Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-OAW-Peer-Origin',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-OAW-Signature, X-OAW-Origin, X-OAW-Attest-Token, Mcp-Session-Id',
+    'Access-Control-Expose-Headers': 'Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-OAW-Peer-Origin, Mcp-Session-Id',
     'Cross-Origin-Resource-Policy': 'cross-origin',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -235,13 +314,19 @@ async function createPeerServer(peer, hubOrigin) {
   };
 
   const server = http.createServer(async (req, res) => {
+    const reqPath = (req.url ?? '/').split('?')[0];
+    const reqOrigin = String(req.headers.origin ?? '');
+    const attestCorsHeaders = {
+      ...baseHeaders,
+      // NEVER use wildcard '*' on the signing attestation endpoint! Allow only peer's own origin or opaque sandbox ('null')
+      'Access-Control-Allow-Origin': reqOrigin === peer.origin || reqOrigin === 'null' ? reqOrigin : peer.origin,
+    };
+
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, baseHeaders);
+      res.writeHead(204, reqPath === '/oaw/attest-session' ? attestCorsHeaders : baseHeaders);
       res.end();
       return;
     }
-
-    const reqPath = (req.url ?? '/').split('?')[0];
 
     if (reqPath === '/.well-known/did.json') {
       res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
@@ -255,8 +340,15 @@ async function createPeerServer(peer, hubOrigin) {
       return;
     }
 
-    // Cryptographically sign the sandboxed iframe's non-extractable session key under this origin's did:web key
+    // Cryptographically sign ONLY this peer origin's own sandboxed iframe session key (requires origin-bound token!)
     if (reqPath === '/oaw/attest-session' && req.method === 'POST') {
+      const providedToken = String(req.headers['x-oaw-attest-token'] ?? '');
+      const originAllowed = !reqOrigin || reqOrigin === peer.origin || reqOrigin === 'null';
+      if (!originAllowed || providedToken !== attestToken) {
+        res.writeHead(403, { ...attestCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'INVALID_ATTESTATION_TOKEN_OR_ORIGIN' }));
+        return;
+      }
       try {
         const body = await readJsonBody(req);
         const now = Date.now();
@@ -274,22 +366,33 @@ async function createPeerServer(peer, hubOrigin) {
           rootIdentity.keyPair.privateKey,
           encoder.encode(canonicalJson(attestationCore)),
         );
-        res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { ...attestCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ...attestationCore, signature: bytesToBase64Url(new Uint8Array(sigBuf)) }));
       } catch (err) {
-        res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(400, { ...attestCorsHeaders, 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
       }
       return;
     }
 
-    // Real MCP Streamable HTTP endpoint (initialize, tools/list, tools/call)
+    // Real MCP Streamable HTTP endpoint (initialize, notifications/initialized, tools/list, live tools/call)
     if (reqPath === '/mcp' && req.method === 'POST') {
       try {
         const rpc = await readJsonBody(req);
         const rpcId = rpc.id ?? 1;
+        if (rpc.method === 'notifications/initialized') {
+          res.writeHead(202, baseHeaders);
+          res.end();
+          return;
+        }
         if (rpc.method === 'initialize') {
-          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          const sessionId = `mcp_${peer.id}_${bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(8)))}`;
+          mcpSessions.add(sessionId);
+          res.writeHead(200, {
+            ...baseHeaders,
+            'Content-Type': 'application/json; charset=utf-8',
+            'Mcp-Session-Id': sessionId,
+          });
           res.end(
             JSON.stringify({
               jsonrpc: '2.0',
@@ -328,22 +431,57 @@ async function createPeerServer(peer, hubOrigin) {
             res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unknown MCP tool "${toolName}"` } }));
             return;
           }
+          const executionResult = await executeLiveMcpOrA2aTool(peer.id, rootIdentity.did, toolName, rpc.params?.arguments ?? {});
           res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
           res.end(
             JSON.stringify({
               jsonrpc: '2.0',
               id: rpcId,
               result: {
-                content: [
+                content: [{ type: 'text', text: JSON.stringify(executionResult) }],
+                structuredContent: executionResult,
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unsupported MCP method "${rpc.method}"` } }));
+      } catch (err) {
+        res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: err instanceof Error ? err.message : String(err) } }));
+      }
+      return;
+    }
+
+    // Real A2A JSON-RPC 2.0 endpoint (`message/send`) wired to `/.well-known/agent.json`
+    if (reqPath === '/a2a' && req.method === 'POST') {
+      try {
+        const rpc = await readJsonBody(req);
+        const rpcId = rpc.id ?? 1;
+        if (rpc.method === 'message/send') {
+          const parts = rpc.params?.message?.parts ?? [];
+          const textPart = parts.find((p) => p?.kind === 'text' || typeof p?.text === 'string');
+          const userText = String(textPart?.text ?? '');
+          const firstTool = declaredTools[0]?.name ?? '';
+          const args = firstTool === 'clinical.search_trials'
+            ? { condition: userText || 'non-small cell lung cancer', page_size: 2 }
+            : firstTool === 'nanda.resolve_agent_facts'
+              ? { network_id: userText || 'openagenticweb.org' }
+              : { co2_kg: 40, cap_kg: 120 };
+          const execResult = await executeLiveMcpOrA2aTool(peer.id, rootIdentity.did, firstTool, args);
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: {
+                id: `task_${Date.now()}`,
+                status: { state: 'completed', timestamp: new Date().toISOString() },
+                artifacts: [
                   {
-                    type: 'text',
-                    text: JSON.stringify({
-                      peer: peer.id,
-                      did: rootIdentity.did,
-                      tool: toolName,
-                      receivedArguments: rpc.params?.arguments ?? {},
-                      transport: 'mcp-streamable-http',
-                    }),
+                    name: `${peer.id}:${firstTool}`,
+                    parts: [{ kind: 'data', data: execResult }],
                   },
                 ],
               },
@@ -352,7 +490,7 @@ async function createPeerServer(peer, hubOrigin) {
           return;
         }
         res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unsupported MCP method "${rpc.method}"` } }));
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unsupported A2A method "${rpc.method}"` } }));
       } catch (err) {
         res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: err instanceof Error ? err.message : String(err) } }));

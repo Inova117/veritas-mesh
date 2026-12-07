@@ -20,6 +20,7 @@ interface FederationPanelProps {
   ) => Promise<{ mounted: DiscoveredPeer[]; errors: string[] }>;
   onRunSecurityProbe: (peerId?: string) => Promise<CrossOriginSecurityProbeReport>;
   onDiscoverUrl: (url: string) => Promise<DiscoveredPeer>;
+  onConnectMcpServer?: (endpointUrl: string) => Promise<DiscoveredPeer>;
   onImportManifest: (jsonText: string) => Promise<DiscoveredPeer>;
   onImportHocon: (hoconText: string) => Promise<DiscoveredPeer>;
   onInvokeTool: (params: {
@@ -37,6 +38,7 @@ export const FederationPanel: React.FC<FederationPanelProps> = ({
   onConnectCrossOriginPeers,
   onRunSecurityProbe,
   onDiscoverUrl,
+  onConnectMcpServer,
   onImportManifest,
   onImportHocon,
   onInvokeTool,
@@ -206,6 +208,7 @@ export const FederationPanel: React.FC<FederationPanelProps> = ({
 
       <FederationDiscoveryForms
         onDiscoverUrl={onDiscoverUrl}
+        onConnectMcpServer={onConnectMcpServer}
         onImportManifest={onImportManifest}
         onImportHocon={onImportHocon}
         onStatus={setStatusMsg}

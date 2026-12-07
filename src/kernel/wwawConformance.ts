@@ -360,7 +360,7 @@ export async function auditExternalWwawOrigin(
     passedChecks,
     totalChecks,
     scorePct,
-    conformant: passedChecks >= 9,
+    conformant: passedChecks === totalChecks,
     headers: {
       accessControlAllowOrigin: corsHeader,
       crossOriginResourcePolicy: corpHeader,

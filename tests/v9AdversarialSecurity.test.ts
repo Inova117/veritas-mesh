@@ -232,7 +232,7 @@ describe('V9 Pillar 2 — Non-Circular Proof Verification, Audit Metadata Integr
     await runtime.runMission({ goal: 'Find recruiting lung cancer clinical trials and check Osimertinib safety' });
 
     const realBundle = await runtime.exportProofBundle();
-    const realPinnedKeys = runtime.getPinnedPublicKeys();
+    const realPinnedKeys = runtime.getPinnedPublicKeys({ includeDegradedTestKeys: true });
 
     // Attacker replaces a peer's public key in the bundle and re-signs the envelope with attacker's own key
     const attackerId = await generateNodeIdentity('clinical-trials', 'did:oaw:attacker');
@@ -271,7 +271,7 @@ describe('V9 Pillar 2 — Non-Circular Proof Verification, Audit Metadata Integr
     await runtime.runMission({ goal: 'Find recruiting lung cancer clinical trials' });
 
     const bundle = await runtime.exportProofBundle();
-    const pinned = runtime.getPinnedPublicKeys();
+    const pinned = runtime.getPinnedPublicKeys({ includeDegradedTestKeys: true });
 
     const valid = await verifyProofBundle(bundle, { trustedPublicKeys: pinned });
     expect(valid.valid).toBe(true);

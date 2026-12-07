@@ -2,8 +2,8 @@
 
 > Generated automatically by `pnpm run test:cross-origin` (`scripts/test-cross-origin-chromium.mjs`) against **4 real independent HTTP origins** inside headless Chromium (Blink/V8).
 
-- **Verified At (UTC):** `2026-12-07T21:09:51.782Z`
-- **Hub Coordinator Origin:** `http://127.0.0.1:4600` (ECDSA P-256 JWK Thumbprint: `6d727b8a94624ff07bf5ee0e`)
+- **Verified At (UTC):** `2026-12-07T21:22:17.683Z`
+- **Hub Coordinator Origin:** `http://127.0.0.1:4600` (ECDSA P-256 JWK Thumbprint: `342d8fa2c4984220ad516461`)
 - **Browser Console Errors:** `0` | **Uncaught Exceptions:** `0` | **Failed HTTP Requests:** `0`
 
 ---
@@ -14,9 +14,9 @@ Every peer was fetched cross-origin over HTTP with `Access-Control-Allow-Origin:
 
 | Peer ID | Remote Origin | DOM `sandbox` Attribute | Remote Runtime URL | Remote ECDSA P-256 JWK Thumbprint |
 | --- | --- | --- | --- | --- |
-| `clinical-trials` | `http://127.0.0.1:4601` | `allow-scripts` | `http://127.0.0.1:4601/peer-runtime.html?peer=clinical-trials` | `2769c28be35f812c7e6e7cf7` |
-| `nanda-registry` | `http://127.0.0.1:4602` | `allow-scripts` | `http://127.0.0.1:4602/peer-runtime.html?peer=nanda-registry` | `a23ea424204fdfd6eddc3cd2` |
-| `climate-compute` | `http://127.0.0.1:4603` | `allow-scripts` | `http://127.0.0.1:4603/peer-runtime.html?peer=climate-compute` | `6dc874e8a41fc26284324781` |
+| `clinical-trials` | `http://127.0.0.1:4601` | `allow-scripts` | `http://127.0.0.1:4601/peer-runtime.html?peer=clinical-trials` | `a1fe1dd3125e1be034ff2f57` |
+| `nanda-registry` | `http://127.0.0.1:4602` | `allow-scripts` | `http://127.0.0.1:4602/peer-runtime.html?peer=nanda-registry` | `560b0a993e6548dc50763f17` |
+| `climate-compute` | `http://127.0.0.1:4603` | `allow-scripts` | `http://127.0.0.1:4603/peer-runtime.html?peer=climate-compute` | `b78a8e26d71ac62b5d0abbd1` |
 
 ---
 
@@ -46,16 +46,16 @@ Before launching the probe, the Hub seeded both `localStorage.setItem('sly_data'
 
 ## 3. Live Cross-Origin Federated Mission Trace (`ClinicalTrials.gov v2` + `OpenFDA` + `NANDA DoH`)
 
-- **Mission ID:** `msn_1d2454c2-a`
-- **Total Duration:** `1442ms`
+- **Mission ID:** `msn_ae7862d8-8`
+- **Total Duration:** `1387ms`
 - **Verified Cross-Origin ECDSA P-256 Signatures:** `3`
 - **Local PHI Transmitted Across Origins:** `0 bytes` (evaluated locally in Hub `sly_data` vault)
 
 | Step | Peer | Tool | Transport | Latency | Signature Verified | Data Provenance |
 | --- | --- | --- | --- | ---: | :---: | --- |
-| `verify_clinical-trials` | `nanda-registry` | `nanda.resolve_agent_facts` | `iframe-sandbox` | 162ms | VALID | `cloudflare-doh-live` |
-| `search_clinical_trials` | `clinical-trials` | `clinical.search_trials` | `iframe-sandbox` | 513ms | VALID | `clinicaltrials-gov-v2-live` |
-| `check_fda_safety` | `clinical-trials` | `clinical.check_drug_safety` | `iframe-sandbox` | 1275ms | VALID | `openfda-label-live` |
+| `verify_clinical-trials` | `nanda-registry` | `nanda.resolve_agent_facts` | `iframe-sandbox` | 158ms | VALID | `cloudflare-doh-live` |
+| `search_clinical_trials` | `clinical-trials` | `clinical.search_trials` | `iframe-sandbox` | 473ms | VALID | `clinicaltrials-gov-v2-live` |
+| `check_fda_safety` | `clinical-trials` | `clinical.check_drug_safety` | `iframe-sandbox` | 1223ms | VALID | `openfda-label-live` |
 
 ---
 
@@ -65,10 +65,10 @@ The exported `.oaw-proof.json` from this live cross-origin Chromium session was 
 
 ```text
 === Veritas Mesh Independent Proof Verifier (CLI) ===
-File:      /tmp/veritas-xorigin-proof-8lAy6l/cross-origin-run.oaw-proof.json
+File:      /tmp/veritas-xorigin-proof-0yEDe3/cross-origin-run.oaw-proof.json
 Protocol:  oaw-veritas-mesh-v2 (v1.0.0)
 Host DID:  did:web:veritas-mesh.openagenticweb.org
-Mission:   msn_1d2454c2-a
+Mission:   msn_ae7862d8-8
 Key Mode:  PINNED (4 external keys)
 
 PASS [1/5] Pinned Key Trust Anchor & JWK Thumbprints (4 nodes)
@@ -86,9 +86,9 @@ VERDICT: VALID CRYPTOGRAPHIC PROOF
 
 - **Vault Storage Backend:** `indexeddb` (native `CryptoKey` structured clone)
 - **Private Key `extractable` Flag:** `false` (physically impossible to export via `crypto.subtle.exportKey`)
-- **Pre-Reload Hub JWK Thumbprint:** `6d727b8a94624ff07bf5ee0e`
-- **Post-Reload Hub JWK Thumbprint:** `6d727b8a94624ff07bf5ee0e` (**EXACT MATCH**, `restoredFromVault: true`)
-- **Merkle Audit Chain Across Reload:** `26` events (`d9ab777746b05b…`) → `30` events (`f38835c9579769…`) · SHA-256 Integrity: **VALID**
+- **Pre-Reload Hub JWK Thumbprint:** `342d8fa2c4984220ad516461`
+- **Post-Reload Hub JWK Thumbprint:** `342d8fa2c4984220ad516461` (**EXACT MATCH**, `restoredFromVault: true`)
+- **Merkle Audit Chain Across Reload:** `26` events (`e059d569fb2763…`) → `30` events (`9d599c21d7df73…`) · SHA-256 Integrity: **VALID**
 
 ---
 
@@ -98,9 +98,9 @@ Every remote peer origin was audited live from the Hub using `auditExternalWwawO
 
 | Peer Origin | Score | Conformant | CORS Header | CORP Header | Sandbox ECDSA Handshake |
 | --- | :---: | :---: | --- | --- | --- |
-| `clinical-trials` (`http://127.0.0.1:4601`) | **10/10 (100%)** | PASS | `*` | `cross-origin` | `6a282ee1393f…` (VERIFIED) |
-| `nanda-registry` (`http://127.0.0.1:4602`) | **10/10 (100%)** | PASS | `*` | `cross-origin` | `054e1b7b6401…` (VERIFIED) |
-| `climate-compute` (`http://127.0.0.1:4603`) | **10/10 (100%)** | PASS | `*` | `cross-origin` | `ab23c177b0df…` (VERIFIED) |
+| `clinical-trials` (`http://127.0.0.1:4601`) | **10/10 (100%)** | PASS | `*` | `cross-origin` | `81b54afe8e75…` (VERIFIED) |
+| `nanda-registry` (`http://127.0.0.1:4602`) | **10/10 (100%)** | PASS | `*` | `cross-origin` | `0edba0996743…` (VERIFIED) |
+| `climate-compute` (`http://127.0.0.1:4603`) | **10/10 (100%)** | PASS | `*` | `cross-origin` | `09e2859428c5…` (VERIFIED) |
 
 ---
 

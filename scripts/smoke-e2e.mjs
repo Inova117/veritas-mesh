@@ -178,21 +178,18 @@ async function generateAndVerifyCliProof() {
     protected_handles: ['$sly:patient_biomarkers', '$sly:canary_secret_token'],
     raw_secrets_excluded: true,
   };
-  const bundleSigMaterial = canonicalStringify({
+  const unsignedBundle = {
     proof_version: '1.0.0',
     protocol: 'oaw-veritas-mesh-v2',
     generated_at: timestamp,
     host_did: 'did:web:veritas-mesh.openagenticweb.org',
-    missionId: smokeMission.missionId,
-    missionHash: await sha256Hex(canonicalStringify(smokeMission)),
-    envelopesHash: await sha256Hex(canonicalStringify(smokeEnvelopes)),
-    publicKeysHash: await sha256Hex(canonicalStringify(smokePublicKeys)),
-    slyAttestationHash: await sha256Hex(canonicalStringify(smokeSlyAttestation)),
-    genesis_hash: prevHash,
-    head_hash: eventHash,
-    merkle_root: eventHash,
-    envelopes_count: 1,
-  });
+    mission: smokeMission,
+    public_keys: smokePublicKeys,
+    envelopes: smokeEnvelopes,
+    audit_chain: { genesis_hash: prevHash, head_hash: eventHash, merkle_root: eventHash, events: [auditEvent] },
+    sly_data_attestation: smokeSlyAttestation,
+  };
+  const bundleSigMaterial = canonicalStringify(unsignedBundle);
   const hubSigBytes = new Uint8Array(
     await globalThis.crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },
@@ -202,21 +199,13 @@ async function generateAndVerifyCliProof() {
   );
 
   const proofBundle = {
-    proof_version: '1.0.0',
-    protocol: 'oaw-veritas-mesh-v2',
-    generated_at: timestamp,
-    host_did: 'did:web:veritas-mesh.openagenticweb.org',
-    mission: smokeMission,
-    public_keys: smokePublicKeys,
-    envelopes: smokeEnvelopes,
-    audit_chain: { genesis_hash: prevHash, head_hash: eventHash, merkle_root: eventHash, events: [auditEvent] },
+    ...unsignedBundle,
     hub_bundle_signature: {
       signerPeer: 'veritas-mesh.hub',
       thumbprint,
       signedPayloadHash: await sha256Hex(bundleSigMaterial),
       signature: bytesToBase64Url(hubSigBytes),
     },
-    sly_data_attestation: smokeSlyAttestation,
   };
 
   const tempDir = mkdtempSync(path.join(tmpdir(), 'veritas-smoke-'));

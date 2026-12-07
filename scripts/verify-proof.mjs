@@ -240,27 +240,9 @@ async function main() {
     if (!hubJwk) {
       console.error('FAIL [HUB_SIG]: Missing externally pinned Hub public key');
     } else {
-      const [missionHash, envelopesHash, publicKeysHash, slyAttestationHash] = await Promise.all([
-        sha256Hex(canonicalJson(bundle.mission)),
-        sha256Hex(canonicalJson(bundle.envelopes || [])),
-        sha256Hex(canonicalJson(bundle.public_keys || {})),
-        sha256Hex(canonicalJson(bundle.sly_data_attestation || {})),
-      ]);
-      const material = canonicalJson({
-        proof_version: bundle.proof_version,
-        protocol: bundle.protocol,
-        generated_at: bundle.generated_at,
-        host_did: bundle.host_did,
-        missionId: bundle.mission?.missionId,
-        missionHash,
-        envelopesHash,
-        publicKeysHash,
-        slyAttestationHash,
-        genesis_hash: bundle.audit_chain?.genesis_hash,
-        head_hash: bundle.audit_chain?.head_hash,
-        merkle_root: bundle.audit_chain?.merkle_root,
-        envelopes_count: (bundle.envelopes || []).length,
-      });
+      const unsignedClone = { ...bundle };
+      delete unsignedClone.hub_bundle_signature;
+      const material = canonicalJson(unsignedClone);
       const recomputedPayloadHash = await sha256Hex(material);
       const hashOk = recomputedPayloadHash === bundle.hub_bundle_signature.signedPayloadHash;
       hubSigOk = hashOk && (await verifyEcdsa(hubJwk, material, bundle.hub_bundle_signature.signature));

@@ -47,40 +47,14 @@ export function collectProofBundlePublicKeys(
   return publicKeys;
 }
 
-export async function buildBundleSignatureMaterial(bundle: {
-  proof_version: string;
-  protocol: string;
-  generated_at: string;
-  host_did: string;
-  mission: MissionReport;
-  public_keys: Record<string, ProofBundlePublicKey>;
-  envelopes: SignedEnvelope[];
-  sly_data_attestation: VerifiableProofBundle['sly_data_attestation'];
-  genesis_hash: string;
-  head_hash: string;
-  merkle_root: string;
-}): Promise<string> {
-  const [missionHash, envelopesHash, publicKeysHash, slyAttestationHash] = await Promise.all([
-    sha256Hex(canonicalJson(bundle.mission)),
-    sha256Hex(canonicalJson(bundle.envelopes)),
-    sha256Hex(canonicalJson(bundle.public_keys)),
-    sha256Hex(canonicalJson(bundle.sly_data_attestation)),
-  ]);
-  return canonicalJson({
-    proof_version: bundle.proof_version,
-    protocol: bundle.protocol,
-    generated_at: bundle.generated_at,
-    host_did: bundle.host_did,
-    missionId: bundle.mission.missionId,
-    missionHash,
-    envelopesHash,
-    publicKeysHash,
-    slyAttestationHash,
-    genesis_hash: bundle.genesis_hash,
-    head_hash: bundle.head_hash,
-    merkle_root: bundle.merkle_root,
-    envelopes_count: bundle.envelopes.length,
-  });
+/**
+ * Canonical signing material covers the ENTIRE proof bundle object minus `hub_bundle_signature`
+ * (zero unsigned top-level fields allowed — adding or mutating ANY field invalidates the signature!).
+ */
+export function buildBundleSignatureMaterial(bundle: Omit<VerifiableProofBundle, 'hub_bundle_signature'> & Record<string, unknown>): string {
+  const clone: Record<string, unknown> = { ...bundle };
+  delete clone.hub_bundle_signature;
+  return canonicalJson(clone);
 }
 
 export async function buildVerifiableProofBundle(params: {
@@ -113,32 +87,7 @@ export async function buildVerifiableProofBundle(params: {
     raw_secrets_excluded: true,
   };
 
-  let hubBundleSignature: VerifiableProofBundle['hub_bundle_signature'];
-  if (params.hostIdentity) {
-    const material = await buildBundleSignatureMaterial({
-      proof_version: '1.0.0',
-      protocol: 'oaw-veritas-mesh-v2',
-      generated_at: generatedAt,
-      host_did: params.hostDid,
-      mission: params.mission,
-      public_keys: params.publicKeys,
-      envelopes,
-      sly_data_attestation: slyAttestation,
-      genesis_hash: genesisHash,
-      head_hash: headHash,
-      merkle_root: merkleRoot,
-    });
-    const signedPayloadHash = await sha256Hex(material);
-    const signature = await signString(params.hostIdentity.privateKey, material);
-    hubBundleSignature = {
-      signerPeer: params.hostIdentity.nodeId,
-      thumbprint: params.hostIdentity.thumbprint,
-      signedPayloadHash,
-      signature,
-    };
-  }
-
-  return {
+  const unsignedBundle: Omit<VerifiableProofBundle, 'hub_bundle_signature'> = {
     proof_version: '1.0.0',
     protocol: 'oaw-veritas-mesh-v2',
     generated_at: generatedAt,
@@ -152,8 +101,25 @@ export async function buildVerifiableProofBundle(params: {
       merkle_root: merkleRoot,
       events: params.auditEvents,
     },
-    hub_bundle_signature: hubBundleSignature,
     sly_data_attestation: slyAttestation,
+  };
+
+  let hubBundleSignature: VerifiableProofBundle['hub_bundle_signature'];
+  if (params.hostIdentity) {
+    const material = buildBundleSignatureMaterial(unsignedBundle as Omit<VerifiableProofBundle, 'hub_bundle_signature'> & Record<string, unknown>);
+    const signedPayloadHash = await sha256Hex(material);
+    const signature = await signString(params.hostIdentity.privateKey, material);
+    hubBundleSignature = {
+      signerPeer: params.hostIdentity.nodeId,
+      thumbprint: params.hostIdentity.thumbprint,
+      signedPayloadHash,
+      signature,
+    };
+  }
+
+  return {
+    ...unsignedBundle,
+    hub_bundle_signature: hubBundleSignature,
   };
 }
 
@@ -298,19 +264,9 @@ export async function verifyProofBundle(
       hubSigValid = false;
       hubSigDetail = 'UNTRUSTED_HUB_SIGNER: Missing externally pinned Hub public key for bundle signature.';
     } else if (declaredMerkleRoot) {
-      const material = await buildBundleSignatureMaterial({
-        proof_version: bundle.proof_version,
-        protocol: bundle.protocol,
-        generated_at: bundle.generated_at,
-        host_did: bundle.host_did,
-        mission: bundle.mission,
-        public_keys: bundle.public_keys,
-        envelopes: bundle.envelopes ?? [],
-        sly_data_attestation: bundle.sly_data_attestation,
-        genesis_hash: bundle.audit_chain.genesis_hash,
-        head_hash: bundle.audit_chain.head_hash,
-        merkle_root: declaredMerkleRoot,
-      });
+      const material = buildBundleSignatureMaterial(
+        bundle as unknown as Omit<VerifiableProofBundle, 'hub_bundle_signature'> & Record<string, unknown>,
+      );
       const recomputedPayloadHash = await sha256Hex(material);
       const hashMatches = recomputedPayloadHash === bundle.hub_bundle_signature.signedPayloadHash;
       const sigOk = hashMatches && (await verifyString(hubJwk, material, bundle.hub_bundle_signature.signature));

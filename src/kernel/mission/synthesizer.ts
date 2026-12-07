@@ -72,6 +72,18 @@ export function buildDeterministicSynthesis(params: {
     lines.push(`- **External Peer (\`${ext.peerId}\` / \`${ext.toolName}\`)**: **${ext.status.toUpperCase()}** — ${ext.summary}`);
   }
 
+  const failedSteps = [
+    params.clinicalStep,
+    params.fdaStep,
+    params.routeStep,
+    params.gpuStep,
+    params.policyStep,
+    params.carbonCheckStep,
+  ].filter((s): s is MissionStepResult => Boolean(s && (s.status === 'error' || s.status === 'upstream_unavailable' || s.status === 'skipped_dependency')));
+  for (const fs of failedSteps) {
+    lines.push(`- **Step Notice (\`${fs.peerId}\` / \`${fs.toolName}\` — \`${fs.status}\`)**: ${fs.summary}`);
+  }
+
   if (params.budgetVerdict) {
     lines.push(
       `- **Private \`sly_data\` Budget Predicate**: **$${params.totalUsd.toFixed(2)}** → **${params.budgetVerdict.compliant ? 'APPROVED' : 'OVER BUDGET'}** (${params.budgetVerdict.marginTier} margin; exact cap withheld).`,

@@ -72,6 +72,7 @@ export interface LocalClinicalMatchResult {
       | 'ELIGIBLE_CANDIDATE'
       | 'CONTRAINDICATED_ALLERGY'
       | 'AGE_INELIGIBLE'
+      | 'BIOMARKER_INELIGIBLE'
       | 'INSUFFICIENT_DATA';
     allergyConflictDetected: boolean;
     biomarkerSignalMatched: boolean;
@@ -115,23 +116,24 @@ export class SlyDataVault {
     const allergiesRaw = this.entries.get('patient_allergies')?.value ?? '';
     const patientAge = Number(this.entries.get('patient_age')?.value ?? '58');
 
-    const biomarkerTokens = Array.from(
-      new Set(
-        biomarkersRaw
-          .split(/[,;/]+/)
-          .flatMap((t) => {
-            const cleaned = t.replace(/[>=<]+\d+%?/g, '').trim().toLowerCase();
-            const rootGene = cleaned.split('-')[0];
-            return [cleaned, rootGene];
-          })
-          .filter((t) => t.length >= 2),
-      ),
-    );
+    const parsedBiomarkers = biomarkersRaw
+      .split(/[,;/]+/)
+      .map((raw) => raw.trim())
+      .filter((t) => t.length >= 2)
+      .map((raw) => {
+        const cleaned = raw.replace(/[>=<]+\d+%?/g, '').trim().toLowerCase();
+        const parts = cleaned.split(/[\s-]+/).filter((p) => p.length >= 2);
+        const gene = parts[0] ?? cleaned;
+        const allele = parts.length >= 2 && /[a-z]\d+[a-z]?/i.test(parts[1]) ? parts[1] : undefined;
+        return { full: cleaned, gene, allele };
+      });
 
     const allergyTokens = allergiesRaw
       .split(/[,;/]+/)
       .map((t) => t.trim().toLowerCase())
       .filter((t) => t.length >= 2);
+
+    const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
     const matchedTrials = studies.map((study) => {
       const rawCriteria = String(study.eligibility_criteria ?? '');
@@ -149,26 +151,50 @@ export class SlyDataVault {
 
       // Check allergy contraindication in trial intervention/title/inclusion OR explicit exclusion mentioning hypersensitivity
       const allergyConflict = allergyTokens.some((allergy) => {
-        const re = new RegExp(`\\b${allergy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        const re = new RegExp(`\\b${escapeRe(allergy)}\\b`, 'i');
         return re.test(inclusionText) || re.test(exclusionText);
       });
 
-      // Biomarker must match Inclusion criteria AND NOT be explicitly excluded
-      const biomarkerExcluded = biomarkerTokens.some((b) => {
-        const re = new RegExp(`\\b${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-        return exclusionText.length > 0 && re.test(exclusionText);
+      // Detect wild-type / negative / exclusion of patient's biomarker (NEVER match "EGFR wild-type" as HIGH_MATCH!)
+      const biomarkerExcluded = parsedBiomarkers.some(({ full, gene, allele }) => {
+        const geneEsc = escapeRe(gene);
+        const fullEsc = escapeRe(full);
+        const wildTypeOrNegRe = new RegExp(
+          `\\b(?:${geneEsc}\\s*[-/]?\\s*(?:wild[- ]?type|wt|negative|neg)|wild[- ]?type\\s+${geneEsc}|no\\s+(?:known\\s+)?${geneEsc}(?:\\s+mutation)?|without\\s+${geneEsc}|excluding\\s+(?:known\\s+)?${geneEsc})\\b`,
+          'i',
+        );
+        if (wildTypeOrNegRe.test(inclusionText)) return true;
+        if (exclusionText.length > 0) {
+          if (new RegExp(`\\b${fullEsc}\\b`, 'i').test(exclusionText)) return true;
+          if (allele && new RegExp(`\\b${escapeRe(allele)}\\b`, 'i').test(exclusionText)) return true;
+          if (gene.length >= 3 && new RegExp(`\\b${geneEsc}\\b`, 'i').test(exclusionText)) return true;
+        }
+        return false;
       });
+
+      // Positive match requires specific biomarker/allele OR explicit positive/mutation statement (NEVER bare gene root!)
       const biomarkerHit =
         !biomarkerExcluded &&
-        biomarkerTokens.some((b) => {
-          const re = new RegExp(`\\b${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-          return re.test(inclusionText);
+        parsedBiomarkers.some(({ full, gene, allele }) => {
+          const fullPattern = full.split(/[\s-]+/).map(escapeRe).join('[\\s\\-_]+');
+          if (new RegExp(`\\b${fullPattern}\\b`, 'i').test(inclusionText)) return true;
+          if (allele && new RegExp(`\\b${escapeRe(allele)}\\b`, 'i').test(inclusionText)) return true;
+          if (
+            gene.length >= 3 &&
+            new RegExp(`\\b${escapeRe(gene)}\\s*(?:[- ]?(?:positive|mutated|mutation|sensitizing|\\+))`, 'i').test(
+              inclusionText,
+            )
+          ) {
+            return true;
+          }
+          return false;
         });
 
-      const hasStructuredCriteria = rawCriteria.trim().length >= 20;
+      // Honest default: INSUFFICIENT_DATA when criteria lack a confirmed positive match for patient's profile
       let eligibilityVerdict: LocalClinicalMatchResult['matchedTrials'][number]['eligibilityVerdict'] =
-        hasStructuredCriteria ? 'ELIGIBLE_CANDIDATE' : 'INSUFFICIENT_DATA';
-      if (!ageOk || biomarkerExcluded) eligibilityVerdict = 'AGE_INELIGIBLE';
+        'INSUFFICIENT_DATA';
+      if (!ageOk) eligibilityVerdict = 'AGE_INELIGIBLE';
+      else if (biomarkerExcluded) eligibilityVerdict = 'BIOMARKER_INELIGIBLE';
       else if (allergyConflict) eligibilityVerdict = 'CONTRAINDICATED_ALLERGY';
       else if (biomarkerHit) eligibilityVerdict = 'HIGH_MATCH';
 
@@ -184,9 +210,7 @@ export class SlyDataVault {
       };
     });
 
-    const eligibleCount = matchedTrials.filter(
-      (m) => m.eligibilityVerdict === 'HIGH_MATCH' || m.eligibilityVerdict === 'ELIGIBLE_CANDIDATE',
-    ).length;
+    const eligibleCount = matchedTrials.filter((m) => m.eligibilityVerdict === 'HIGH_MATCH').length;
     const conflictCount = matchedTrials.filter((m) => m.allergyConflictDetected).length;
 
     return {
@@ -220,40 +244,48 @@ export class SlyDataVault {
   }
 
   private buildTokenRegex(token: string): RegExp {
-    // Split on punctuation/operators/whitespace so "EGFR-L858R" also matches "EGFR L858R"
-    // and "PD-L1>=50%" matches "PD-L1 50%" or "PD-L1 >= 50%", while whole-token boundaries
-    // ensure "1800" NEVER corrupts "21800".
-    const parts = token
-      .trim()
+    const clean = token.trim();
+    // Currency/comma-formatted integer support (e.g. "1800" matches "$1,800", "1,800", "1800", NOT "21800")
+    if (/^\d{4,}$/.test(clean)) {
+      const withCommas = clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      const escPlain = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const escComma = withCommas.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?<![A-Za-z0-9])(?:\\$?\\s*(?:${escComma}|${escPlain})(?:\\.00)?)(?![A-Za-z0-9])`, 'gi');
+    }
+    const parts = clean
       .split(/[\s\-_>=<:%/]+/)
       .filter(Boolean)
       .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     if (parts.length === 0) return /(?!)/;
-    const body = parts.join('[\\s\\-_>=<:%/]+');
-    const startsWord = /^[A-Za-z0-9]/.test(token.trim());
-    const endsWord = /[A-Za-z0-9]$/.test(token.trim());
-    const prefix = startsWord ? '(?<![A-Za-z0-9])' : '';
-    const suffix = endsWord ? '(?![A-Za-z0-9])' : '';
-    return new RegExp(`${prefix}${body}${suffix}`, 'gi');
+    const body = parts.join('[\\s\\-_>=<:%/]*');
+    const startsWord = /^[A-Za-z0-9]/.test(clean);
+    const endsWord = /[A-Za-z0-9]$/.test(clean);
+    return new RegExp(`${startsWord ? '(?<![A-Za-z0-9])' : ''}${body}${endsWord ? '(?![A-Za-z0-9])' : ''}`, 'gi');
   }
 
   /**
-   * Scrubs ALL sly_data secrets with whole-token boundaries and punctuation normalization
-   * (catches "EGFR L858R", "PD-L1 50%", and short values like "58", without mangling "21800").
+   * Strips zero-width/bidi obfuscation chars and scrubs ALL sly_data secrets with whole-token boundaries,
+   * currency/comma normalization ("$1,800"), and standalone mutation alleles ("L858R", "T790M", "V600E").
    */
   scrubOutboundText(text: string): { scrubbed: string; redactedKeys: string[] } {
-    let scrubbed = text;
+    // Strip zero-width & bidi Unicode characters BEFORE scanning so "EGFR\u200bL858R" cannot evade!
+    let scrubbed = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '');
     const redactedSet = new Set<string>();
 
     for (const entry of this.entries.values()) {
       const val = entry.value.trim();
       if (!val) continue;
 
-      const candidates = val.includes(',')
+      const rawSubs = val.includes(',')
         ? [val, ...val.split(',').map((s) => s.trim()).filter((s) => s.length >= 2)]
         : [val];
 
-      for (const candidate of candidates) {
+      // Also extract standalone mutation alleles (e.g., "L858R" from "EGFR-L858R")
+      const alleles = rawSubs
+        .flatMap((s) => s.split(/[\s\-_/]+/))
+        .filter((tok) => /^[A-Z]\d{2,4}[A-Z]$/i.test(tok));
+
+      for (const candidate of Array.from(new Set([...rawSubs, ...alleles]))) {
         const pattern = this.buildTokenRegex(candidate);
         if (pattern.test(scrubbed)) {
           pattern.lastIndex = 0;
@@ -268,15 +300,15 @@ export class SlyDataVault {
 
   /**
    * Structurally walks outbound RPC argument objects/arrays (never mutating JSON syntax!).
-   * Scrubs string values using `scrubOutboundText` and numeric values ONLY when paired with
-   * sensitive field names (so `{"gpu_hours": 58}` stays a valid number, never crashing JSON.parse).
+   * Scrubs strings via `scrubOutboundText`, sensitive numeric keys (e.g. `patient_age: 58`),
+   * AND high-specificity numeric vault secrets (>= 4 digits, e.g. `1800`) regardless of key name!
    */
   scrubOutboundArgs(args: Record<string, unknown>): {
     safeArgs: Record<string, unknown>;
     redactedKeys: string[];
   } {
     const redactedSet = new Set<string>();
-    const sensitiveNumericKeyRe = /(age|budget|salary|ssn|dob|patient|max_usd|cap_usd)/i;
+    const sensitiveNumericKeyRe = /(age|budget|salary|ssn|dob|patient|max_usd|cap_usd|limit|cost|price|amount)/i;
 
     const walk = (value: unknown, keyHint?: string): unknown => {
       if (typeof value === 'string') {
@@ -284,10 +316,12 @@ export class SlyDataVault {
         for (const k of res.redactedKeys) redactedSet.add(k);
         return res.scrubbed;
       }
-      if (typeof value === 'number' && keyHint && sensitiveNumericKeyRe.test(keyHint)) {
+      if (typeof value === 'number') {
         const strVal = String(value);
+        const keySensitive = Boolean(keyHint && sensitiveNumericKeyRe.test(keyHint));
         for (const entry of this.entries.values()) {
-          if (entry.value.trim() === strVal) {
+          const entryVal = entry.value.trim();
+          if (entryVal === strVal && (keySensitive || entryVal.length >= 4)) {
             redactedSet.add(entry.key);
             return `[REDACTED:${entry.handle}]`;
           }

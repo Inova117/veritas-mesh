@@ -1,6 +1,9 @@
 import { callByokLlm } from '../providers';
 import type { ByokConfig, DiscoveredPeer, ExecutionPlan, PlannedStep, ToolDefinition } from '../schema';
+import { validateAcyclicDag, validateLlmPlanSteps } from './dagValidator';
 import { extractMissionEntities } from './entities';
+
+export { validateAcyclicDag, validateLlmPlanSteps };
 
 export interface PlanOverrides {
   clinicalCondition?: string;
@@ -10,45 +13,6 @@ export interface PlanOverrides {
   gpuHours?: number;
   region?: string;
   carbonCapKg?: number;
-}
-
-/**
- * Validates that a step DAG is acyclic (Kahn's topological check) and every `dependsOn` reference exists.
- */
-export function validateAcyclicDag(steps: PlannedStep[]): { valid: boolean; reason?: string } {
-  const byId = new Map(steps.map((s) => [s.stepId, s]));
-  const inDegree = new Map<string, number>();
-  const dependents = new Map<string, string[]>();
-
-  for (const s of steps) {
-    inDegree.set(s.stepId, 0);
-    dependents.set(s.stepId, []);
-  }
-
-  for (const s of steps) {
-    for (const dep of s.dependsOn) {
-      if (!byId.has(dep)) return { valid: false, reason: `UNKNOWN_DEPENDENCY:${dep}` };
-      inDegree.set(s.stepId, (inDegree.get(s.stepId) ?? 0) + 1);
-      dependents.get(dep)!.push(s.stepId);
-    }
-  }
-
-  const queue = Array.from(inDegree.entries())
-    .filter(([, deg]) => deg === 0)
-    .map(([id]) => id);
-  let visited = 0;
-
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    visited += 1;
-    for (const next of dependents.get(id) ?? []) {
-      const deg = (inDegree.get(next) ?? 1) - 1;
-      inDegree.set(next, deg);
-      if (deg === 0) queue.push(next);
-    }
-  }
-
-  return visited === steps.length ? { valid: true } : { valid: false, reason: 'DAG_CYCLE_DETECTED' };
 }
 
 function findMatchingExternalTools(
@@ -98,7 +62,7 @@ export function buildDeterministicDagPlan(
   const destination = overrides?.destination ?? entities.destination;
   const gpuHours = overrides?.gpuHours ?? entities.gpuHours;
   const region = overrides?.region ?? entities.region ?? 'EU-Nordic-Hydro';
-  const carbonCapKg = overrides?.carbonCapKg ?? entities.carbonCapKg ?? 120;
+  const carbonCapKg = overrides?.carbonCapKg ?? entities.carbonCapKg;
 
   const hasClinicalIntent = Boolean(clinicalCondition) || Boolean(drugName);
   const hasTravelIntent = Boolean(origin && destination);
@@ -106,14 +70,33 @@ export function buildDeterministicDagPlan(
     Boolean(gpuHours) ||
     Boolean(entities.gpuSku) ||
     /\b(gpu|h100|a100|l40s|mi300x|compute\s+cluster|cloud\s+compute|cloud\s+gpu)\b/i.test(goal);
+  // Require software/workload/compute context for GDPR/license policy auditing (NEVER match "GDPR for my bakery" or "MIT degree"!)
+  const hasSoftwareContext =
+    hasGpuComputeIntent ||
+    /\b(spdx|open[- ]source|software|package|repo|model|llm|workload|compute|gpu|cluster|ai\s+act|data\s+residency)\b/i.test(goal);
   const hasPolicyAuditIntent =
     Boolean(entities.license) ||
-    /\b(spdx|open[- ]source\s+license|software\s+license|gdpr|eu\s+ai\s+act|data\s+residency)\b/i.test(goal);
+    (hasSoftwareContext && /\b(spdx|open[- ]source\s+license|software\s+license|gdpr|eu\s+ai\s+act|data\s+residency)\b/i.test(goal));
   const hasComputeIntent = hasGpuComputeIntent || hasPolicyAuditIntent;
 
   const externalToolMatches = findMatchingExternalTools(goal, peers);
   const peerMap = new Map(peers.map((p) => [p.peerId, p]));
   const steps: PlannedStep[] = [];
+
+  // HONEST MISSING PARAMETERS: if GPU compute is requested WITHOUT hours, ask instead of inventing 120h!
+  if (hasGpuComputeIntent && gpuHours === undefined && !hasClinicalIntent && !hasTravelIntent && externalToolMatches.length === 0) {
+    return {
+      planId: `plan_${globalThis.crypto.randomUUID().slice(0, 8)}`,
+      plannerMode: 'semantic-deterministic-dag',
+      status: 'missing_parameters',
+      missingParameters: ['gpu_hours'],
+      refusalReason:
+        'Missing required parameter "gpu_hours" for GPU compute quote. Specify the duration (e.g. "Quote 200 GPU hours H100") instead of relying on invented defaults.',
+      goal,
+      extractedEntities: { ...entities, externalPeersMatched: [] },
+      steps: [],
+    };
+  }
 
   // HONEST REFUSAL: if NO registered peer tool matches the user's goal, NEVER silently run oncology trials!
   const hasAnyCapablePeer =
@@ -203,17 +186,16 @@ export function buildDeterministicDagPlan(
     });
   }
 
-  if (hasGpuComputeIntent && peerMap.has('climate-compute')) {
-    const effectiveHours = gpuHours ?? 120;
+  if (hasGpuComputeIntent && gpuHours !== undefined && peerMap.has('climate-compute')) {
     const effectiveSku = entities.gpuSku ?? 'H100-80GB';
     steps.push({
       stepId: 'quote_gpu',
       peerId: 'climate-compute',
       toolName: 'compute.quote_gpu',
       capability: 'compute:quote_gpu',
-      args: { gpu_hours: effectiveHours, region, sku: effectiveSku },
+      args: { gpu_hours: gpuHours, region, sku: effectiveSku },
       dependsOn: climateDep,
-      rationale: `Optimize ${effectiveHours}h ${effectiveSku} across sovereign regions.`,
+      rationale: `Optimize ${gpuHours}h ${effectiveSku} across sovereign regions.`,
     });
   }
 
@@ -234,18 +216,29 @@ export function buildDeterministicDagPlan(
     });
   }
 
-  if ((hasTravelIntent || hasComputeIntent) && peerMap.has('climate-compute') && steps.some((s) => s.stepId === 'estimate_route' || s.stepId === 'quote_gpu')) {
+  const hasRouteStep = steps.some((s) => s.stepId === 'estimate_route');
+  const hasGpuStep = steps.some((s) => s.stepId === 'quote_gpu');
+  if (
+    (hasTravelIntent || hasComputeIntent) &&
+    peerMap.has('climate-compute') &&
+    (carbonCapKg !== undefined || (hasRouteStep && hasGpuStep)) &&
+    (hasRouteStep || hasGpuStep)
+  ) {
     const deps: string[] = [];
-    if (steps.some((s) => s.stepId === 'estimate_route')) deps.push('estimate_route');
-    if (steps.some((s) => s.stepId === 'quote_gpu')) deps.push('quote_gpu');
+    if (hasRouteStep) deps.push('estimate_route');
+    if (hasGpuStep) deps.push('quote_gpu');
+    const budgetArgs: Record<string, unknown> = {};
+    if (carbonCapKg !== undefined) budgetArgs.cap_kg = carbonCapKg;
     steps.push({
       stepId: 'verify_carbon_budget',
       peerId: 'climate-compute',
       toolName: 'climate.verify_budget',
       capability: 'climate:verify_budget',
-      args: { cap_kg: carbonCapKg },
+      args: budgetArgs,
       dependsOn: deps,
-      rationale: `Verify aggregate CO2e footprint against ${carbonCapKg} kg cap.`,
+      rationale: carbonCapKg !== undefined
+        ? `Verify aggregate CO2e footprint against ${carbonCapKg} kg cap.`
+        : 'Aggregate combined route + compute CO2e footprint.',
     });
   }
 
@@ -257,11 +250,14 @@ export function buildDeterministicDagPlan(
       typeof match.tool.input_schema?.properties === 'object' && match.tool.input_schema.properties !== null
         ? Object.keys(match.tool.input_schema.properties as Record<string, unknown>)
         : [];
-    const mappedArgs: Record<string, unknown> = { query: goal };
-    if (props.includes('license')) mappedArgs.license = entities.license ?? 'Apache-2.0';
-    if (props.includes('jurisdiction')) mappedArgs.jurisdiction = '$sly:org_jurisdiction';
+    const mappedArgs: Record<string, unknown> = {};
+    if (props.includes('condition') && clinicalCondition) mappedArgs.condition = clinicalCondition;
+    if (props.includes('drug_name') && drugName) mappedArgs.drug_name = drugName;
+    if (props.includes('license') && entities.license) mappedArgs.license = entities.license;
+    if (props.includes('jurisdiction')) mappedArgs.jurisdiction = /\b(eu|gdpr|eea)\b/i.test(goal) ? 'EU-GDPR' : 'UNSPECIFIED';
     if (props.includes('project_name')) mappedArgs.project_name = 'Veritas Mesh Federated Mission';
     if (props.includes('topic')) mappedArgs.topic = goal.slice(0, 80);
+    if (props.includes('query') || Object.keys(mappedArgs).length === 0) mappedArgs.query = goal;
 
     steps.push({
       stepId: `external_${match.peer.peerId}`,
@@ -292,48 +288,6 @@ export function buildDeterministicDagPlan(
     },
     steps,
   };
-}
-
-export function validateLlmPlanSteps(steps: PlannedStep[], peers: DiscoveredPeer[]): PlannedStep[] | null {
-  const peerTools = new Map<string, Map<string, ToolDefinition>>();
-  for (const p of peers) {
-    const tools = new Map<string, ToolDefinition>();
-    for (const a of p.manifest.agents) {
-      for (const t of a.tools ?? []) tools.set(t.name, t);
-    }
-    peerTools.set(p.peerId, tools);
-  }
-
-  const normalized: PlannedStep[] = [];
-  for (const s of steps) {
-    if (typeof s.stepId !== 'string' || !s.stepId.trim()) return null;
-    const toolsMap = peerTools.get(s.peerId);
-    const toolDef = toolsMap?.get(s.toolName);
-    if (!toolDef) return null;
-    if (s.capability !== toolDef.required_capability) return null;
-
-    const args = typeof s.args === 'object' && s.args !== null ? s.args : {};
-    const requiredFields = Array.isArray(toolDef.input_schema?.required)
-      ? (toolDef.input_schema.required as string[])
-      : [];
-    for (const reqField of requiredFields) {
-      if (!(reqField in args) || args[reqField] === undefined || args[reqField] === '') return null;
-    }
-
-    normalized.push({
-      stepId: s.stepId,
-      peerId: s.peerId,
-      toolName: s.toolName,
-      capability: toolDef.required_capability,
-      args,
-      dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn.filter((d): d is string => typeof d === 'string') : [],
-      rationale: typeof s.rationale === 'string' ? s.rationale : 'Planned dynamically by BYOK LLM.',
-    });
-  }
-
-  if (normalized.length === 0) return null;
-  const dagCheck = validateAcyclicDag(normalized);
-  return dagCheck.valid ? normalized : null;
 }
 
 export async function generateDynamicDagPlan(params: {

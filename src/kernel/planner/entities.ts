@@ -3,21 +3,31 @@ import type { DiscoveredPeer, ExecutionPlan } from '../schema';
 function cleanCityToken(raw: string): string {
   return raw
     .replace(
-      /\b(a|an|the|my|our|audit|plan|compare|coordinate|check|verify|estimate|quote|book|travel|from|carbon-neutral|low-carbon|verified|zero-lock-in|research|sprint|trip|flight|train|rail)\b/gi,
+      /\b(a|an|the|my|our|audit|plan|compare|coordinate|check|verify|estimate|quote|book|travel|from|carbon-neutral|low-carbon|verified|zero-lock-in|research|sprint|trip|flight|train|rail|fly|commute)\b/gi,
       '',
     )
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+// Specific subtypes ALWAYS come before general disease categories so we NEVER swap diseases!
 const KNOWN_CONDITIONS: Array<[RegExp, string]> = [
-  [/\b(non-small cell lung cancer|nsclc|lung cancer)\b/i, 'non-small cell lung cancer'],
-  [/\b(triple[- ]negative breast cancer|breast cancer)\b/i, 'triple negative breast cancer'],
-  [/\b(type\s*1\s*diabetes|diabetes)\b/i, 'type 1 diabetes'],
+  [/\b(non-small cell lung cancer|nsclc)\b/i, 'non-small cell lung cancer'],
+  [/\bsmall cell lung cancer\b/i, 'small cell lung cancer'],
+  [/\blung cancer\b/i, 'non-small cell lung cancer'],
+  [/\bher2[- ]?positive\s+breast\s+cancer\b/i, 'HER2-positive breast cancer'],
+  [/\bher2[- ]?negative\s+breast\s+cancer\b/i, 'HER2-negative breast cancer'],
+  [/\b(triple[- ]negative breast cancer|tnbc)\b/i, 'triple negative breast cancer'],
+  [/\bbreast cancer\b/i, 'breast cancer'],
+  [/\btype\s*2\s*diabetes\b/i, 'type 2 diabetes'],
+  [/\btype\s*1\s*diabetes\b/i, 'type 1 diabetes'],
+  [/\bdiabetes\b/i, 'diabetes'],
+  [/\b(chronic lymphocytic leukemia|cll)\b/i, 'chronic lymphocytic leukemia'],
+  [/\b(acute myeloid leukemia|aml)\b/i, 'acute myeloid leukemia'],
+  [/\bleukemia\b/i, 'leukemia'],
   [/\b(glioblastoma|brain tumor)\b/i, 'glioblastoma'],
   [/\bmelanoma\b/i, 'melanoma'],
   [/\balzheimer(?:'s)?(?:\s+disease)?\b/i, 'alzheimer disease'],
-  [/\b(leukemia|aml|cll)\b/i, 'acute myeloid leukemia'],
   [/\bpancreatic cancer\b/i, 'pancreatic cancer'],
 ];
 
@@ -28,8 +38,18 @@ const KNOWN_DRUGS: Array<[RegExp, string]> = [
   [/\bcarboplatin\b/i, 'carboplatin'],
   [/\bmetformin\b/i, 'metformin'],
   [/\b(nivolumab|opdivo)\b/i, 'nivolumab'],
-  [/\btrastuzumab\b/i, 'trastuzumab'],
+  [/\b(trastuzumab|herceptin)\b/i, 'trastuzumab'],
 ];
+
+// Validates free-text clinical conditions so nonsense ("sourdough recipe") is NEVER sent to ClinicalTrials.gov
+const MEDICAL_CONDITION_VOCAB_RE =
+  /\b(cancer|carcinoma|sarcoma|lymphoma|leukemia|myeloma|melanoma|glioma|tumor|tumour|neoplasm|disease|syndrome|disorder|diabetes|asthma|arthritis|fibrosis|sclerosis|hepatitis|infection|anemia|epilepsy|parkinson|alzheimer|dementia|lupus|colitis|crohn|psoriasis|cardiomyopathy|heart\s+failure|renal|kidney|liver|pulmonary|neuropathy|depression|schizophrenia|autism|obesity|hypertension|stroke|sepsis|covid|hiv|aids|malaria|tuberculosis|migraine|osteoporosis|cirrhosis)\b|[a-z]{4,}(?:osis|itis|oma|pathy|emia)\b/i;
+
+const TRAVEL_CONTEXT_RE =
+  /\b(fly|flying|flight|train|rail|route|trip|travel|commute|transit|co2|carbon|emissions|eco[- ]?transit|distance|itinerary|journey)\b/i;
+
+const SOFTWARE_POLICY_CONTEXT_RE =
+  /\b(spdx|open[- ]source|software|package|repo|repository|codebase|model\s+weights?|llm|workload|compute|gpu|cluster|cloud\s+compute|ai\s+act|data\s+residency|license\s+audit|audit\s+.*license)\b/i;
 
 export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): ExecutionPlan['extractedEntities'] {
   let clinicalCondition: string | undefined;
@@ -39,17 +59,16 @@ export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): E
       break;
     }
   }
-  // Only infer custom condition when explicit clinical trial phrasing is present (NEVER default on stray words like "patient")
   if (!clinicalCondition && /\b(clinical\s+trials?|recruiting\s+trials?)\b/i.test(goal)) {
     const forMatch = goal.match(
       /(?:trials?\s+(?:for|in)\s+)([a-zA-Z0-9\s-]{4,40}?)(?:\s+(?:and|with|while|using|under|,|\.)|$)/i,
     );
-    if (forMatch?.[1]?.trim()) {
-      clinicalCondition = forMatch[1].trim();
+    const candidate = forMatch?.[1]?.trim();
+    if (candidate && MEDICAL_CONDITION_VOCAB_RE.test(candidate)) {
+      clinicalCondition = candidate;
     }
   }
 
-  // Only set drugName when an explicit drug is named (NEVER silently default to osimertinib/pembrolizumab!)
   let drugName: string | undefined;
   for (const [re, canonical] of KNOWN_DRUGS) {
     if (re.test(goal)) {
@@ -66,6 +85,8 @@ export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): E
     }
   }
 
+  // Require explicit arrow ("A -> B") OR genuine travel/route context ("from X to Y" + travel verb/noun)
+  // NEVER match social phrases like "Introduce Alice to Bob" or "Send Mom to Paris"!
   let origin: string | undefined;
   let destination: string | undefined;
   const arrowMatch = goal.match(
@@ -74,7 +95,7 @@ export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): E
   if (arrowMatch) {
     origin = cleanCityToken(arrowMatch[1]);
     destination = cleanCityToken(arrowMatch[2]);
-  } else {
+  } else if (TRAVEL_CONTEXT_RE.test(goal)) {
     const toMatch = goal.match(
       /(?:from\s+)?([A-ZÀ-Ý][a-zà-ÿ]+(?:\s+[A-ZÀ-Ý][a-zà-ÿ]+)?)\s+to\s+([A-ZÀ-Ý][a-zà-ÿ]+(?:\s+[A-ZÀ-Ý][a-zà-ÿ]+)?)/,
     );
@@ -84,11 +105,12 @@ export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): E
     }
   }
 
-  // Require explicit compute/GPU context (NEVER match weather words like "cloud-free" or stray "license")
-  const hasExplicitGpuContext = /\b(gpu|h100|a100|l40s|mi300x|compute\s+cluster|gpu\s+hours?|cloud\s+compute|cloud\s+gpu|inference\s+cluster)\b/i.test(
-    goal,
-  );
-  const gpuMatch = goal.match(/\b(\d{1,4})\s*(?:h|hr|hrs|hours?)\b/i);
+  // Parse BOTH "200h H100" AND "200 GPU hours" / "200 compute hours" cleanly!
+  const hasExplicitGpuContext =
+    /\b(gpu|h100|a100|l40s|mi300x|compute\s+cluster|gpu\s+hours?|cloud\s+compute|cloud\s+gpu|inference\s+cluster)\b/i.test(
+      goal,
+    );
+  const gpuMatch = goal.match(/\b(\d{1,4})\s*(?:(?:gpu|h100|a100|l40s|mi300x|compute)\s+)?(?:h|hr|hrs|hours?)\b/i);
   const gpuHours =
     gpuMatch && (hasExplicitGpuContext || /\b(compute|gpu|cluster|h100|a100|l40s|mi300x)\b/i.test(goal))
       ? Number(gpuMatch[1])
@@ -106,14 +128,25 @@ export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): E
     else if (/\b(tokyo|japan|asia)\b/i.test(goal)) region = 'AP-Tokyo';
   }
 
-  // NEVER silently default license to 'Apache-2.0'!
-  const licMatch = goal.match(/\b(Apache-2\.0|MIT|MPL-2\.0|BSD-3-Clause|GPL-3\.0|Proprietary)\b/i);
-  const license = licMatch ? licMatch[1] : undefined;
+  // Only treat "MIT" / SPDX names as software licenses when software/license context is present
+  // (NEVER match "MIT degree"!)
+  let license: string | undefined;
+  const strongLicMatch = goal.match(/\b(Apache-2\.0|MPL-2\.0|BSD-3-Clause|GPL-3\.0)\b/i);
+  if (strongLicMatch) {
+    license = strongLicMatch[1];
+  } else if (/\b(MIT|Proprietary)\b/i.test(goal) && (/\blicense\b/i.test(goal) || SOFTWARE_POLICY_CONTEXT_RE.test(goal))) {
+    const m = goal.match(/\b(MIT|Proprietary)\b/i);
+    if (m) license = m[1];
+  }
+
   const capMatch = goal.match(/(?:under|cap|limit|below)\s*(\d{2,4})\s*kg/i);
   const carbonCapKg = capMatch ? Number(capMatch[1]) : undefined;
 
   const builtinIds = new Set(['nanda-registry', 'clinical-trials', 'climate-compute']);
-  const stopWords = new Set(['with', 'from', 'that', 'this', 'have', 'find', 'check', 'plan', 'book', 'make', 'into', 'over', 'using', 'under', 'while', 'about', 'want', 'need']);
+  const stopWords = new Set([
+    'with', 'from', 'that', 'this', 'have', 'find', 'check', 'plan', 'book', 'make',
+    'into', 'over', 'using', 'under', 'while', 'about', 'want', 'need', 'for', 'the',
+  ]);
   const goalTokens = new Set(
     goal
       .toLowerCase()

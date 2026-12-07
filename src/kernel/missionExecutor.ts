@@ -82,8 +82,9 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
     },
   });
 
-  // Honest Refusal when no mounted peer can fulfill the arbitrary goal
-  if (plan.status === 'no_capable_peer' || plan.steps.length === 0) {
+  // Honest Refusal / Missing Parameters when no mounted peer matches OR required params are omitted
+  if (plan.status === 'no_capable_peer' || plan.status === 'missing_parameters' || plan.steps.length === 0) {
+    const isMissingParams = plan.status === 'missing_parameters';
     const refusalText =
       plan.refusalReason ??
       `No mounted peer declares tools matching "${safeGoal}". Connect a compatible MCP or OAW peer in Federation.`;
@@ -92,13 +93,13 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
       severity: 'warn',
       sourcePeer: 'veritas_orchestrator',
       targetPeer: 'mesh-dag',
-      summary: `Refused unmatched goal honestly (no_capable_peer): ${safeGoal.slice(0, 80)}`,
+      summary: `${isMissingParams ? 'Clarification required (missing_parameters)' : 'Refused unmatched goal honestly (no_capable_peer)'}: ${safeGoal.slice(0, 80)}`,
     });
     ctx.setActivePacket(undefined);
     ctx.emit();
     return {
       missionId,
-      status: 'no_capable_peer',
+      status: isMissingParams ? 'missing_parameters' : 'no_capable_peer',
       goal: safeGoal,
       startedAt,
       completedAt: new Date().toISOString(),
@@ -114,7 +115,9 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
       verifiedSignaturesCount: 0,
       auditHeadHash: ctx.auditChain.getHeadHash(),
       steps: [],
-      synthesisMarkdown: `### No Capable Peer Mounted\n- ${refusalText}`,
+      synthesisMarkdown: isMissingParams
+        ? `### Missing Required Parameters\n- ${refusalText}`
+        : `### No Capable Peer Mounted\n- ${refusalText}`,
       metrics: { peersConsulted: 0, liveApiCallsCount: 0 },
     };
   }
@@ -161,7 +164,7 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
           if (d.status === 'blocked_capability' || d.status === 'skipped_dependency' || d.status === 'error' || d.status === 'quarantined_injection') return true;
           return (
             d.toolName === 'nanda.resolve_agent_facts' &&
-            (d.status === 'upstream_unavailable' || d.data?.revocation_status === 'revoked' || Number(d.data?.trust_score ?? 1) <= 0)
+            (d.status === 'upstream_unavailable' || d.data?.revocation_status === 'revoked' || Number(d.data?.trust_score ?? 1) < 0.5)
           );
         });
         if (blockedDep) {
@@ -356,25 +359,17 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
 
   ctx.setActivePacket(undefined);
 
+  const anyFailed = steps.some((s) => s.status === 'error' || s.status === 'upstream_unavailable');
+  const missionStatus: MissionReport['status'] = anyFailed ? 'partial_failure' : anyDenied ? 'partial_denied' : 'completed';
+
   return {
-    missionId,
-    status: anyDenied ? 'partial_denied' : 'completed',
-    goal: safeGoal,
-    startedAt,
-    completedAt: new Date().toISOString(),
+    missionId, status: missionStatus, goal: safeGoal, startedAt, completedAt: new Date().toISOString(),
     durationMs: Math.max(1, Math.round(performance.now() - startedMs)),
-    providerUsed: PROVIDER_PRESETS[llmResult.providerUsed].name,
-    modelUsed: llmResult.modelUsed,
-    plannerMode: plan.plannerMode,
-    plan,
-    executionWaves,
-    attackSimulationActive: attackActive,
+    providerUsed: PROVIDER_PRESETS[llmResult.providerUsed].name, modelUsed: llmResult.modelUsed,
+    plannerMode: plan.plannerMode, plan, executionWaves, attackSimulationActive: attackActive,
     slyDataProtectedKeys: ctx.slyVault.listEntries().map((e) => e.handle),
-    blockedThreatsCount,
-    verifiedSignaturesCount,
-    auditHeadHash: ctx.auditChain.getHeadHash(),
-    steps,
-    synthesisMarkdown: finalSynthesis,
+    blockedThreatsCount, verifiedSignaturesCount, auditHeadHash: ctx.auditChain.getHeadHash(),
+    steps, synthesisMarkdown: finalSynthesis,
     metrics: {
       estimatedCostUsd: totalUsd > 0 ? totalUsd : undefined,
       budgetCompliant: budgetVerdict?.compliant,
@@ -382,9 +377,7 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
       complianceStatus: policyStep?.data?.verdict ? String(policyStep.data.verdict) : undefined,
       clinicalTrialsFound: localClinicalMatch?.evaluatedCount,
       clinicalMatchesCount: localClinicalMatch
-        ? localClinicalMatch.matchedTrials.filter(
-            (m) => m.eligibilityVerdict === 'HIGH_MATCH' || m.eligibilityVerdict === 'ELIGIBLE_CANDIDATE',
-          ).length
+        ? localClinicalMatch.matchedTrials.filter((m) => m.eligibilityVerdict === 'HIGH_MATCH').length
         : undefined,
       peersConsulted: new Set(steps.map((s) => s.peerId)).size,
       liveApiCallsCount,

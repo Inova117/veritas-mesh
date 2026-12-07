@@ -77,11 +77,12 @@ describe('Modular Staff-Engineered Kernel Subsystems (Transport, Discovery, Exte
     expect(found.manifestUrl).toBe('https://partner.example/agent-manifest.json');
   });
 
-  it('computes structural trust scores and parses pasted JSON & Neuro-SAN HOCON cleanly', () => {
+  it('computes zero initial self-declared trust and parses pasted JSON & Neuro-SAN HOCON cleanly', () => {
     const { peerId, manifest } = parseImportedHocon(SAMPLE_NEURO_SAN_HOCON);
     expect(peerId).toBe('open-science-peer-reviewer');
     const score = computeInitialStructuralTrust(manifest, { valid: true, errors: [], warnings: [] });
-    expect(score).toBe(0.8);
+    // V9: Zero self-declared trust inflation — trust must be earned via live cryptographic/DNS proofs
+    expect(score).toBe(0);
 
     expect(() => parsePastedManifestJson('{bad json')).toThrow('Invalid JSON syntax');
   });

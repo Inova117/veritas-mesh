@@ -18,7 +18,7 @@ describe('Cognizant WWAW MVP Profile 0.3 (/agent-manifest.json) Conformance', ()
     expect(res.conformant).toBe(true);
     expect(res.scorePct).toBe(100);
     expect(res.errors).toEqual([]);
-    expect(res.checks).toHaveLength(6);
+    expect(res.checks).toHaveLength(7);
   });
 
   it('validates /links.json references all 3 federated peer networks', () => {

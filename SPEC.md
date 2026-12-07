@@ -8,15 +8,17 @@
 
 ## 1. Core Architectural Guarantees
 
-1. **Zero Server Lock-In:** 100% static/edge hostable with CORS (`Access-Control-Allow-Origin: *`).
-2. **Dual Browser Sandbox Isolation:**
+1. **Zero Server Lock-In + Anti-Clickjacking:** 100% static/edge hostable; Hub enforces `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`; remote peer origins expose `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin`.
+2. **Dual Browser Sandbox Isolation (No Silent Downgrades):**
    - **Zero-DOM Web Workers** (`new Worker(..., { type: "module" })`)
    - **Opaque-Origin Sandboxed Iframes** (`<iframe sandbox="allow-scripts">` — omitting `allow-same-origin` — communicating strictly over `MessageChannel`)
-3. **Verifiable Cryptographic Provenance & Anti-Replay:** Every JSON-RPC 2.0 frame carries a canonical `payloadHash`, a **128-bit cryptographic `nonce`**, an `expiresAt` TTL, and a WebCrypto **ECDSA P-256 (ES256)** signature verified against the peer's public JWK and checked by `ReplayGuard`.
-4. **SHA-256 Merkle Audit Chain & Exportable `.oaw-proof.json`:** Every event is hash-chained from genesis to head and exportable as a self-contained `.oaw-proof.json` verifiable independently in-browser or via `scripts/verify-proof.mjs`.
-5. **Human-in-the-Loop Capability Escalation:** Default-deny capability policy pauses DAG execution on a Promise whenever an ungranted/revoked capability is requested (`Allow Once` | `Grant Session` | `Deny & Replan`).
-6. **Cognizant Neuro-SAN Interoperability:** Native client-side `sly_data` boundary vault + bidirectional **Neuro-SAN `.hocon` ↔ OAW `agent-network.json`** converter.
-7. **Indirect Prompt-Injection Taint Firewall:** All remote outputs are tagged `tainted: true` and scanned for instruction override, `sly_data` exfiltration, capability escalation, zero-width/bidi Unicode smuggling, role delimiters, and canary leakage.
+   - If neither is available, transport is explicitly marked `degraded-in-process` (`degradedFallback: true`, unmistakable `DEGRADED FALLBACK` badge, and `SECURITY_PROBE` honestly reports `allBlocked: false`).
+3. **Hardened `postMessage` Boundary:** Inbound `window.addEventListener('message')` enforces a strict origin allowlist (rejecting `'*'`, `'null'`, and unlisted origins), hard-blocks any message originating from a mounted peer iframe (`MOUNTED_PEER_IFRAME_BLOCKED`), and gates `oaw.orchestrate_mission` on explicit human approval or a Hub-issued `callerToken`.
+4. **`did:web` Key Pinning & Request-Bound ES256 Envelopes:** Remote origins publish `/.well-known/did.json` and sign ephemeral non-extractable session keys via `POST /oaw/attest-session`. Every JSON-RPC 2.0 frame carries `requestNonce`, canonical `payloadHash`, a **128-bit `nonce`**, `expiresAt` TTL, and an **ECDSA P-256 (ES256)** signature checked by `ReplayGuard` and bound to the exact outbound request (`RESPONSE_BINDING_MISMATCH` on mismatch).
+5. **Non-Circular `.oaw-proof.json` Verification:** Audit events hash **all fields** (`seq`, `timestamp`, `prevHash`, `category`, `severity`, `sourcePeer`, `targetPeer`, `capability`, `summary`, `latencyMs`, `metadata`) and commit to a **binary SHA-256 Merkle root** plus a Hub non-extractable ES256 **`hub_bundle_signature`**. `verifyProofBundle()` requires externally pinned/resolved `trustedPublicKeys` (rejecting forged self-signed bundles with `UNTRUSTED_KEY_SOURCE` / `UNVERIFIED_KEY_SOURCE`).
+6. **Parallel Topological DAG + Honest Refusal & Deny-Replan:** Kahn's algorithm executes independent steps concurrently (`Promise.all` waves), refuses unmatched arbitrary prompts honestly (`status: 'no_capable_peer'`), skips downstream dependents or reroutes on HITL denial, and never fabricates offline clinical/FDA/geocoding data (`upstream_unavailable`).
+7. **Open Protocol Interoperability:** Native **WWAW MVP Profile 0.3** (`exact profile === "wwaw-mvp-0.3"`), **MCP Streamable HTTP** (`initialize`, `tools/list`, `tools/call`), **A2A AgentCard** (`/.well-known/agent.json`), **W3C `did:web`** (`/.well-known/did.json`), **Cognizant Neuro-SAN HOCON ↔ JSON**, and **WebMCP (`navigator.modelContext`)**.
+8. **`sly_data` Zero-PHI Privacy & Taint Firewall:** Scrubs ALL vault values regardless of length (including 2-char `patient_age = "58"` and comma-delimited sub-tokens) plus raw PHI in the user goal before planning/LLM calls; structured Inclusion/Exclusion clinical eligibility evaluation runs strictly in-browser.
 
 ---
 

@@ -71,7 +71,22 @@ describe('Open-Web Scientific Computation & Live API Telemetry Engine', () => {
   });
 
   it('selects SAF aviation automatically on transatlantic corridors where rail is impossible', async () => {
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline-test'));
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('name=Boston')) {
+        return new Response(
+          JSON.stringify({ results: [{ name: 'Boston', country: 'United States', latitude: 42.3601, longitude: -71.0589 }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('name=Lisbon')) {
+        return new Response(
+          JSON.stringify({ results: [{ name: 'Lisbon', country: 'Portugal', latitude: 38.7223, longitude: -9.1393 }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ current: { temperature_2m: 19, wind_speed_10m: 14, cloud_cover: 20 } }), { status: 200 });
+    });
     const res = await computeLiveRouteEmissions('Boston', 'Lisbon');
     expect(res.rail_viable).toBe(false);
     expect(res.recommended_mode).toBe('saf-aviation');
@@ -177,14 +192,16 @@ describe('Open-Web Scientific Computation & Live API Telemetry Engine', () => {
     expect(res.safety_summary).toContain('QTc');
   });
 
-  it('falls back cleanly when ClinicalTrials.gov or OpenFDA are offline', async () => {
+  it('honestly returns upstream_unavailable (zero fabricated clinical trials or FDA labels) when APIs are offline', async () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
     const trials = await searchClinicalTrialsLive({ condition: 'melanoma' });
-    expect(trials.data_source).toBe('clinicaltrials-offline-fallback');
-    expect(trials.studies.length).toBeGreaterThanOrEqual(2);
+    expect(trials.data_source).toBe('upstream_unavailable');
+    expect(trials.studies).toHaveLength(0);
+    expect(trials.error).toBeTruthy();
 
     const fda = await checkOpenFdaDrugSafetyLive('osimertinib');
-    expect(fda.data_source).toBe('openfda-offline-fallback');
+    expect(fda.data_source).toBe('upstream_unavailable');
     expect(fda.drug_name).toBe('osimertinib');
+    expect(fda.error).toBeTruthy();
   });
 });

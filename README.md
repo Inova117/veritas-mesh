@@ -10,13 +10,12 @@
 
 | Dimension | Verified Result | Proof / Artifact |
 | --- | --- | --- |
-| **Real 4-Origin Cross-Origin Federation** | **4 independent HTTP origins** (`:4600` Hub + `:4601` Clinical + `:4602` NANDA + `:4603` Climate) over `<iframe sandbox="allow-scripts">` + `MessageChannel` | [`scripts/multi-origin-federation.mjs`](./scripts/multi-origin-federation.mjs) · [`src/kernel/crossOriginIframeBridge.ts`](./src/kernel/crossOriginIframeBridge.ts) |
-| **Physical Blink/V8 Isolation Proof** | **12/12 real exfiltration attacks blocked with Chromium `SecurityError`** (`window.parent.document`, `window.top.localStorage`, `document.cookie`, `window.localStorage` inside `origin="null"`) | [`CROSS_ORIGIN_SECURITY_PROOF.md`](./CROSS_ORIGIN_SECURITY_PROOF.md) · `pnpm run test:cross-origin` |
-| **Native Non-Extractable Browser Identity** | Hub ECDSA P-256 `CryptoKey` minted with **`extractable: false`**, stored natively in **IndexedDB**; identical JWK thumbprint + SHA-256 Merkle continuity verified across Chromium `Page.reload()` | [`src/kernel/persistentVault.ts`](./src/kernel/persistentVault.ts) · [`tests/persistentVault.test.ts`](./tests/persistentVault.test.ts) |
-| **Live WWAW MVP Profile 0.3 Auditor** | **10/10 PASS (100%)** live conformance scorecard across all 3 remote origins (`:4601–:4603`), including CORS/CORP headers, HOCON/JSON network validation, `/links.json`, & live sandbox ECDSA handshake | [`src/kernel/wwawConformance.ts`](./src/kernel/wwawConformance.ts) · [`src/components/WwawConformanceAuditor.tsx`](./src/components/WwawConformanceAuditor.tsx) |
-| **Zero-PHI Live Open-Web APIs** | **0 Bytes PHI transmitted** — live **ClinicalTrials.gov API v2**, **OpenFDA**, **Cloudflare DoH**, **Open-Meteo**, and **UK National Grid Carbon Intensity** evaluated locally against `$sly:*` vault | [`src/workers/openWebData.ts`](./src/workers/openWebData.ts) · [`src/kernel/security/slyVault.ts`](./src/kernel/security/slyVault.ts) |
-| **Offline Cryptographic Proof CLI** | Zero-dependency Node.js WebCrypto verifier (`VALID CRYPTOGRAPHIC PROOF`) + in-browser auto-verifier with 1-byte tamper detection | [`scripts/verify-proof.mjs`](./scripts/verify-proof.mjs) · [`src/components/ProofVerifierPanel.tsx`](./src/components/ProofVerifierPanel.tsx) |
-| **Automated Quality & Bundle Budget** | **85/85 unit & integration tests (12 suites)**, **0 Biome lint issues**, **0 `: any`**, **0 `console.log`**, **0 files `>= 400 LOC`**, entry JS chunk **`88.76 kB` (`25.92 kB` gzip)** | [`vite.config.ts`](./vite.config.ts) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
+| **Real 4-Origin Cross-Origin Federation** | **4 independent HTTP origins** (`:4600` Hub + `:4601` Clinical + `:4602` NANDA + `:4603` Climate) over `<iframe sandbox="allow-scripts">` + `MessageChannel` + **`did:web` root-key session attestation** | [`scripts/multi-origin-federation.mjs`](./scripts/multi-origin-federation.mjs) · [`src/kernel/didWebPinning.ts`](./src/kernel/didWebPinning.ts) |
+| **Physical Blink/V8 Isolation + Anti-Clickjacking** | **12/12 real DOM/storage/cookie exfiltration probes blocked with Chromium `SecurityError` (`origin="null"`)**, hostile iframe `postMessage` hard-blocked (`MOUNTED_PEER_IFRAME_BLOCKED` + strict allowlist), and Hub enforces `X-Frame-Options: DENY` + `frame-ancestors 'none'` | [`CROSS_ORIGIN_SECURITY_PROOF.md`](./CROSS_ORIGIN_SECURITY_PROOF.md) · [`src/kernel/externalBridge.ts`](./src/kernel/externalBridge.ts) |
+| **Non-Extractable Identity & Non-Circular Proofs** | Hub ECDSA P-256 `CryptoKey` (`extractable: false`) in **IndexedDB** survives `Page.reload()`; `.oaw-proof.json` hashes **all audit fields**, computes a **binary SHA-256 Merkle root**, signs the bundle with Hub ES256, and **rejects unpinned/forged attacker bundles** (`UNTRUSTED_KEY_SOURCE` / `UNVERIFIED_KEY_SOURCE`) | [`src/kernel/proofBundle.ts`](./src/kernel/proofBundle.ts) · [`scripts/verify-proof.mjs`](./scripts/verify-proof.mjs) |
+| **Strict WWAW MVP 0.3 + MCP Streamable HTTP + A2A** | **10/10 PASS (100%)** live conformance across `:4601–:4603` (requiring exact `profile="wwaw-mvp-0.3"` & live HTTP `Cross-Origin-Resource-Policy: cross-origin`), plus live **MCP Streamable HTTP** (`POST /mcp` `initialize`/`tools/list`/`tools/call`), **A2A** (`/.well-known/agent.json`), and **W3C `did:web`** (`/.well-known/did.json`) | [`src/kernel/wwawConformance.ts`](./src/kernel/wwawConformance.ts) · [`src/kernel/mcpClient.ts`](./src/kernel/mcpClient.ts) |
+| **Zero-PHI Live APIs, Parallel DAG & Zero Fake Fallbacks** | **0 Bytes PHI transmitted** (scrubs ALL `sly_data` secrets of any length + raw PHI in goal before planning; structured Inclusion/Exclusion clinical matching); true **Kahn parallel topological waves** + **Deny & Replan**; **honest `no_capable_peer` refusal** on arbitrary unmatched prompts and **honest `upstream_unavailable`** on offline APIs (zero fabricated trials/FDA/geocodes) | [`src/kernel/missionExecutor.ts`](./src/kernel/missionExecutor.ts) · [`src/kernel/security/slyVault.ts`](./src/kernel/security/slyVault.ts) |
+| **Automated Quality, Adversarial Security & Bundle Budget** | **107/107 unit, integration & adversarial security tests (13 suites)**, **0 Biome lint issues**, **0 `: any`**, **0 `console.log`**, **0 files `>= 400 LOC`** (max 391 LOC), entry JS chunk **`95.91 kB` (`27.97 kB` gzip)** | [`tests/v9AdversarialSecurity.test.ts`](./tests/v9AdversarialSecurity.test.ts) · [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) |
 
 ---
 
@@ -71,11 +70,11 @@ pnpm run dev:multi-origin
 #    - Offline CLI verification via scripts/verify-proof.mjs
 pnpm run test:cross-origin
 
-# 4. Run full CI quality gate (TypeScript, Biome lint, 85 Vitest tests, Vite build, Smoke E2E)
+# 4. Run full CI quality gate (TypeScript, Biome lint, 107 Vitest tests, Vite build, Smoke E2E)
 pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm test:smoke
 
-# 5. Independently verify any exported .oaw-proof.json outside the browser (zero deps)
-pnpm run verify-proof ./veritas-mesh-mission.oaw-proof.json
+# 5. Independently verify any exported .oaw-proof.json against externally pinned keys (zero deps)
+pnpm run verify-proof ./veritas-mesh-mission.oaw-proof.json --trusted-keys ./trusted-keys.json
 
 # 6. Prepare 4 independent static origins for Vercel / Netlify / Cloudflare Pages
 pnpm run prepare-multi-origin -- \

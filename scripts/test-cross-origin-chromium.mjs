@@ -64,10 +64,10 @@ const chrome = spawn(
 const tempProofDir = mkdtempSync(path.join(tmpdir(), 'veritas-xorigin-proof-'));
 
 try {
-  // Step 1: Verify HTTP 200 + CORS + CORP headers across all 3 remote peer origins
+  // Step 1: Verify HTTP 200 + CORS + CORP headers across all 3 remote peer origins + did:web + A2A + MCP!
   const originHeaderChecks = [];
   for (const [peerId, origin] of Object.entries(cluster.peerOrigins)) {
-    for (const ep of ['/agent-manifest.json', '/links.json', '/peer-runtime.html']) {
+    for (const ep of ['/agent-manifest.json', '/links.json', '/peer-runtime.html', '/.well-known/did.json', '/.well-known/agent.json']) {
       const res = await fetch(`${origin}${ep}`);
       assert.equal(res.status, 200, `Expected 200 on ${origin}${ep}`);
       assert.equal(res.headers.get('access-control-allow-origin'), '*', `Expected CORS * on ${origin}${ep}`);
@@ -77,8 +77,21 @@ try {
         `Expected CORP cross-origin on ${origin}${ep}`,
       );
     }
-    originHeaderChecks.push({ peerId, origin, cors: '*', corp: 'cross-origin', status: 200 });
+    // Verify real MCP Streamable HTTP endpoint (initialize + tools/list + tools/call)
+    const mcpList = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    }).then((r) => r.json());
+    assert.ok(Array.isArray(mcpList.result?.tools) && mcpList.result.tools.length >= 1, `Expected MCP tools/list >= 1 on ${origin}/mcp`);
+
+    originHeaderChecks.push({ peerId, origin, cors: '*', corp: 'cross-origin', status: 200, mcpTools: mcpList.result.tools.length });
   }
+
+  // Verify Hub enforces anti-clickjacking headers (X-Frame-Options: DENY + frame-ancestors 'none')
+  const hubRes = await fetch(`${cluster.hubOrigin}/`);
+  assert.equal(hubRes.headers.get('x-frame-options'), 'DENY', 'Hub must enforce X-Frame-Options: DENY');
+  assert.match(hubRes.headers.get('content-security-policy') || '', /frame-ancestors 'none'/, "Hub CSP must enforce frame-ancestors 'none'");
 
   // Step 2: Connect to real headless Chromium via CDP
   const targetsRes = await waitForHttp(`http://127.0.0.1:${CDP_PORT}/json/list`);
@@ -200,6 +213,7 @@ try {
   assert.equal(postConnectSnapshot.vaultStorageMode, 'indexeddb', 'Hub cryptographic vault must use native browser IndexedDB');
   for (const peer of postConnectSnapshot.peers) {
     assert.equal(peer.transport, 'iframe-sandbox', `Peer ${peer.peerId} must be using iframe-sandbox transport`);
+    assert.equal(peer.keyTrustStatus, 'did-web-pinned', `Peer ${peer.peerId} must be cryptographically pinned via /.well-known/did.json`);
     assert.ok(peer.keyThumbprint && peer.keyThumbprint !== hubThumbprint, `Peer ${peer.peerId} must hold an independent ECDSA P-256 key`);
   }
 
@@ -219,6 +233,14 @@ try {
     probeReports.push(report);
   }
 
+  // Wait briefly for hostile postMessage sent from inside remote iframes to be logged as HARD-BLOCKED
+  await new Promise((r) => setTimeout(r, 250));
+  const afterProbeSnap = await evalJs(`window.__OAW_AGENT_NETWORK__.getSnapshot()`);
+  const blockedPostMsgEvent = afterProbeSnap.auditEvents.find(
+    (e) => e.category === 'SECURITY_BLOCK' && String(e.summary).includes('HARD-BLOCKED hostile postMessage'),
+  );
+  assert.ok(blockedPostMsgEvent, 'Hub MUST hard-block hostile window.parent.postMessage sent from mounted sandboxed iframe!');
+
   // Step 6: Execute real federated clinical mission (ClinicalTrials.gov v2 + OpenFDA + NANDA DoH) over cross-origin iframes
   const missionRpc = await evalJs(`
     window.__OAW_AGENT_NETWORK__.rpc('oaw.orchestrate_mission', {
@@ -233,13 +255,19 @@ try {
     assert.equal(step.status, 'verified', `Step ${step.toolName} ECDSA P-256 signature & verification must pass`);
   }
 
-  // Step 7: Export real `.oaw-proof.json` from Chromium & verify offline via `scripts/verify-proof.mjs`
+  // Step 7: Export real signed `.oaw-proof.json` from Chromium & verify offline with externally PINNED trusted keys!
   const proofBundle = await evalJs(`window.__OAW_AGENT_NETWORK__.exportProofBundle()`);
   const proofPath = path.join(tempProofDir, 'cross-origin-run.oaw-proof.json');
+  const pinnedKeysPath = path.join(tempProofDir, 'pinned-keys.json');
+  const pinnedKeysMap = {};
+  for (const [pid, rec] of Object.entries(proofBundle.public_keys || {})) {
+    pinnedKeysMap[pid] = rec.publicKeyJwk;
+  }
   writeFileSync(proofPath, JSON.stringify(proofBundle, null, 2), 'utf8');
+  writeFileSync(pinnedKeysPath, JSON.stringify(pinnedKeysMap, null, 2), 'utf8');
   const cliVerifierOutput = execFileSync(
     process.execPath,
-    [path.join(ROOT_DIR, 'scripts', 'verify-proof.mjs'), proofPath],
+    [path.join(ROOT_DIR, 'scripts', 'verify-proof.mjs'), proofPath, '--trusted-keys', pinnedKeysPath],
     { encoding: 'utf8' },
   );
   assert.match(cliVerifierOutput, /VALID CRYPTOGRAPHIC PROOF/, 'Offline CLI proof verifier must return VALID CRYPTOGRAPHIC PROOF');

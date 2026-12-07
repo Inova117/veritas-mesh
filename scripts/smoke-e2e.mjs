@@ -127,6 +127,7 @@ async function generateAndVerifyCliProof() {
     payload,
     payloadHash,
     signature,
+    publicKeyThumbprint: thumbprint,
   };
 
   const prevHash = '0'.repeat(64);
@@ -140,6 +141,8 @@ async function generateAndVerifyCliProof() {
     targetPeer: 'clinical-trials',
     summary: 'Smoke E2E signed RPC verified',
     capability: 'clinical:search_trials',
+    latencyMs: 5,
+    metadata: null,
     envelopeId: envelope.id,
     envelopeSig: envelope.signature,
     prevHash,
@@ -155,14 +158,31 @@ async function generateAndVerifyCliProof() {
     targetPeer: 'clinical-trials',
     summary: 'Smoke E2E signed RPC verified',
     capability: 'clinical:search_trials',
+    latencyMs: 5,
     envelope,
     prevHash,
     eventHash,
   };
 
+  const bundleSigMaterial = canonicalStringify({
+    host_did: 'did:web:veritas-mesh.openagenticweb.org',
+    missionId: 'smoke-e2e',
+    genesis_hash: prevHash,
+    head_hash: eventHash,
+    merkle_root: eventHash,
+    envelopes_count: 1,
+  });
+  const hubSigBytes = new Uint8Array(
+    await globalThis.crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(bundleSigMaterial),
+    ),
+  );
+
   const proofBundle = {
     proof_version: '1.0.0',
-    protocol: 'OAW/1.0-Verifiable-Proof',
+    protocol: 'oaw-veritas-mesh-v2',
     generated_at: timestamp,
     host_did: 'did:web:veritas-mesh.openagenticweb.org',
     mission: { missionId: 'smoke-e2e', goal: 'Smoke E2E proof check', steps: [] },
@@ -175,21 +195,31 @@ async function generateAndVerifyCliProof() {
       },
     },
     envelopes: [envelope],
-    audit_chain: { genesis_hash: prevHash, head_hash: eventHash, events: [auditEvent] },
-    privacy_attestation: {
-      sly_data_handles_protected: ['$sly:patient_biomarkers', '$sly:canary_secret_token'],
-      zero_raw_secrets_in_envelopes: true,
+    audit_chain: { genesis_hash: prevHash, head_hash: eventHash, merkle_root: eventHash, events: [auditEvent] },
+    hub_bundle_signature: {
+      signerPeer: 'veritas-mesh.hub',
+      thumbprint,
+      signedPayloadHash: await sha256Hex(bundleSigMaterial),
+      signature: bytesToBase64Url(hubSigBytes),
+    },
+    sly_data_attestation: {
+      protected_handles: ['$sly:patient_biomarkers', '$sly:canary_secret_token'],
+      raw_secrets_excluded: true,
     },
   };
 
   const tempDir = mkdtempSync(path.join(tmpdir(), 'veritas-smoke-'));
   const proofPath = path.join(tempDir, 'smoke.oaw-proof.json');
+  const keysPath = path.join(tempDir, 'trusted-keys.json');
   try {
     writeFileSync(proofPath, JSON.stringify(proofBundle, null, 2));
-    const cliOut = execFileSync(process.execPath, [path.resolve(process.cwd(), 'scripts/verify-proof.mjs'), proofPath], {
-      encoding: 'utf8',
-    });
-    assert.match(cliOut, /VALID CRYPTOGRAPHIC PROOF/, 'CLI proof verifier must pass on real WebCrypto bundle');
+    writeFileSync(keysPath, JSON.stringify({ 'veritas-mesh.hub': publicKeyJwk }, null, 2));
+    const cliOut = execFileSync(
+      process.execPath,
+      [path.resolve(process.cwd(), 'scripts/verify-proof.mjs'), proofPath, '--trusted-keys', keysPath],
+      { encoding: 'utf8' },
+    );
+    assert.match(cliOut, /VALID CRYPTOGRAPHIC PROOF/, 'CLI proof verifier must pass on pinned WebCrypto bundle');
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
@@ -210,6 +240,8 @@ try {
     '/veritas_mesh.network.json',
     '/agent-network.json',
     '/.well-known/agent-network.json',
+    '/.well-known/agent.json',
+    '/.well-known/did.json',
     '/schema/agent-network.schema.json',
     '/federation/nanda-registry/agent-manifest.json',
     '/federation/clinical-trials/agent-manifest.json',

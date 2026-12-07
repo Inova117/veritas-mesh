@@ -286,7 +286,11 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
     const report = await runtime.runMission({
       goal: 'Find lung cancer clinical trials and audit open-science reproducibility',
     });
-    expect(report.steps.some((s) => s.peerId === 'open-science-peer-reviewer' && s.status === 'verified')).toBe(true);
+    const hoconStep = report.steps.find((s) => s.peerId === 'open-science-peer-reviewer');
+    expect(hoconStep).toBeDefined();
+    // V9: An imported HOCON peer without a live endpoint_url MUST honestly report no_executable_endpoint rather than fabricating COMPLIANT
+    expect(hoconStep?.status).toBe('upstream_unavailable');
+    expect(hoconStep?.data?.status).toBe('no_executable_endpoint');
     runtime.destroy();
   });
 
@@ -366,8 +370,14 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
       goal: 'Find recruiting clinical trials for non-small cell lung cancer and verify Osimertinib FDA drug safety',
     });
 
-    const bundle = runtime.exportProofBundle();
-    const validReport = await verifyProofBundle(bundle);
+    const bundle = await runtime.exportProofBundle();
+    const pinnedKeys = runtime.getPinnedPublicKeys();
+
+    // Without external trusted keys, self-contained bundles MUST fail (no circular trust!)
+    const unpinnedReport = await verifyProofBundle(bundle);
+    expect(unpinnedReport.valid).toBe(false);
+
+    const validReport = await verifyProofBundle(bundle, { trustedPublicKeys: pinnedKeys });
     expect(validReport.valid).toBe(true);
     expect(validReport.envelopesVerified).toBeGreaterThanOrEqual(4);
     expect(validReport.merkleChainValid).toBe(true);
@@ -377,7 +387,7 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
     (tampered.envelopes[0].payload as Record<string, unknown>)._tampered = true;
     tampered.audit_chain.events[1].summary += 'X';
 
-    const tamperedReport = await verifyProofBundle(tampered);
+    const tamperedReport = await verifyProofBundle(tampered, { trustedPublicKeys: pinnedKeys });
     expect(tamperedReport.valid).toBe(false);
     expect(tamperedReport.envelopesFailed.length).toBeGreaterThanOrEqual(1);
     expect(tamperedReport.merkleChainValid).toBe(false);
@@ -391,16 +401,20 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
     await runtime.boot(diskManifestLoader);
     await runtime.runMission({ goal: 'Find recruiting lung cancer clinical trials and check Osimertinib safety' });
 
-    const bundle = runtime.exportProofBundle();
+    const bundle = await runtime.exportProofBundle();
     const dir = mkdtempSync(join(tmpdir(), 'veritas-proof-'));
     const validPath = join(dir, 'valid.oaw-proof.json');
+    const keysPath = join(dir, 'trusted-keys.json');
     const tamperedPath = join(dir, 'tampered.oaw-proof.json');
 
     try {
       writeFileSync(validPath, JSON.stringify(bundle, null, 2), 'utf8');
-      const cliOut = execFileSync(process.execPath, [resolve(rootDir, 'scripts/verify-proof.mjs'), validPath], {
-        encoding: 'utf8',
-      });
+      writeFileSync(keysPath, JSON.stringify(runtime.getPinnedPublicKeys(), null, 2), 'utf8');
+      const cliOut = execFileSync(
+        process.execPath,
+        [resolve(rootDir, 'scripts/verify-proof.mjs'), validPath, '--trusted-keys', keysPath],
+        { encoding: 'utf8' },
+      );
       expect(cliOut).toContain('VALID CRYPTOGRAPHIC PROOF');
 
       const tampered: VerifiableProofBundle = JSON.parse(JSON.stringify(bundle));
@@ -409,10 +423,11 @@ describe('VeritasMeshRuntime v3 E2E Federation, ClinicalTrials Zero-PHI, HITL, H
 
       let failedAsExpected = false;
       try {
-        execFileSync(process.execPath, [resolve(rootDir, 'scripts/verify-proof.mjs'), tamperedPath], {
-          encoding: 'utf8',
-          stdio: 'pipe',
-        });
+        execFileSync(
+          process.execPath,
+          [resolve(rootDir, 'scripts/verify-proof.mjs'), tamperedPath, '--trusted-keys', keysPath],
+          { encoding: 'utf8', stdio: 'pipe' },
+        );
       } catch (err) {
         const out = `${(err as { stdout?: string }).stdout ?? ''}${(err as { stderr?: string }).stderr ?? ''}`;
         expect(out).toContain('INVALID / TAMPERED PROOF');

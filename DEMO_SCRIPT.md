@@ -8,7 +8,7 @@
 ## 1. Narrated Video Script (`110 Seconds` Total)
 
 ### `[0:00 – 0:15]` Opening Hook — Persistent Non-Extractable Browser Kernel (15s)
-- **On Screen:** Hub loaded at `http://127.0.0.1:4600`. Hover briefly over **`● READY · 4 Workers`** and **`🔒 IDB Key · Non-Extractable`** pill in the header to show the persisted IndexedDB ECDSA P-256 JWK thumbprint (`extractable: false`).
+- **On Screen:** Hub loaded at `http://127.0.0.1:4600`. Hover briefly over **`● READY · 3 Cross-Origin Iframes`** (or `Workers`) and **`🔒 IDB Key · Non-Extractable`** pill in the header to show the persisted IndexedDB ECDSA P-256 JWK thumbprint (`extractable: false`).
 - **Voiceover:**
   > *"Hi, I'm [Name], and this is **Veritas Mesh** — a cryptographic, browser-native agent runtime built for Cognizant's WWAW MVP Profile 0.3, Mozilla Otari, and MIT NANDA. It boots in milliseconds and persists a physically non-extractable ECDSA P-256 key directly inside IndexedDB — even across page reloads."*
 
@@ -60,7 +60,7 @@ Built with **TypeScript, React 19, Tailwind CSS v4, Vite 6**, native **WebCrypto
 ### Accomplishments That We're Proud Of
 - **12/12 real Chromium Blink/V8 `SecurityError` captures** proving physical iframe isolation blocks every attempt to read `window.parent.document`, `window.top.localStorage`, and `document.cookie` from remote origins.
 - **10/10 PASS live WWAW MVP 0.3 conformance scorecards** across all 3 remote cross-origin peers including live sandbox ECDSA handshakes.
-- **Zero-bloat engineering:** `88.76 kB` entry chunk (`25.92 kB` gzip), `0 :any`, `0 console.log`, `0` files `>= 400 LOC`, and **85/85 passing tests**.
+- **Zero-bloat engineering:** `95.91 kB` entry chunk (`27.97 kB` gzip), `0 :any`, `0 console.log`, `0` files `>= 400 LOC`, and **107/107 passing tests** (including 22 adversarial security & non-circular proof tests).
 
 ### What's Next
 Publishing reference peer hubs across 4 public HTTPS domains (Cloudflare Pages + Vercel + Netlify), expanding DID resolution to full `did:web` `.well-known/did.json` document verification, and contributing our 10-check WWAW MVP 0.3 conformance suite back to the Cognizant & NANDA open-source ecosystems.

@@ -106,6 +106,8 @@ const res = await window.__OAW_AGENT_NETWORK__.rpc("oaw.orchestrate_mission", {
 
   return (
     <div className="space-y-4">
+      <WwawConformanceAuditor />
+
       {mvp03Validation && (
         <div className="rounded-md border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -155,8 +157,6 @@ const res = await window.__OAW_AGENT_NETWORK__.rpc("oaw.orchestrate_mission", {
           </div>
         </div>
       )}
-
-      <WwawConformanceAuditor />
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <div className="rounded-md border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden flex flex-col">

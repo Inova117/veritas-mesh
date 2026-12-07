@@ -196,6 +196,8 @@ try {
   // Step 4: Inspect live peer cryptographic identities generated inside remote iframes
   const postConnectSnapshot = await evalJs(`window.__OAW_AGENT_NETWORK__.getSnapshot()`);
   const hubThumbprint = postConnectSnapshot.hostThumbprint;
+  assert.equal(postConnectSnapshot.hostKeyExtractable, false, 'Hub ECDSA P-256 privateKey must have extractable === false');
+  assert.equal(postConnectSnapshot.vaultStorageMode, 'indexeddb', 'Hub cryptographic vault must use native browser IndexedDB');
   for (const peer of postConnectSnapshot.peers) {
     assert.equal(peer.transport, 'iframe-sandbox', `Peer ${peer.peerId} must be using iframe-sandbox transport`);
     assert.ok(peer.keyThumbprint && peer.keyThumbprint !== hubThumbprint, `Peer ${peer.peerId} must hold an independent ECDSA P-256 key`);
@@ -241,6 +243,38 @@ try {
     { encoding: 'utf8' },
   );
   assert.match(cliVerifierOutput, /VALID CRYPTOGRAPHIC PROOF/, 'Offline CLI proof verifier must return VALID CRYPTOGRAPHIC PROOF');
+
+  // Step 7b: Run live WWAW MVP 0.3 10-Check Conformance Auditor against ALL 3 remote origins (:4601-:4603)
+  const conformanceScorecards = [];
+  for (const [peerId, origin] of Object.entries(cluster.peerOrigins)) {
+    const scorecard = await evalJs(
+      `window.__OAW_AGENT_NETWORK__.auditWwawConformance(${JSON.stringify(origin)}, { probeSandbox: true })`,
+    );
+    assert.equal(scorecard.conformant, true, `WWAW MVP 0.3 conformance failed on ${peerId} (${origin}): ${scorecard.passedChecks}/${scorecard.totalChecks}`);
+    assert.equal(scorecard.passedChecks, 10, `Expected 10/10 WWAW MVP 0.3 checks PASS on ${peerId} (${origin}), got ${scorecard.passedChecks}/${scorecard.totalChecks}: ${JSON.stringify(scorecard.checks.filter((c) => !c.passed))}`);
+    conformanceScorecards.push({ peerId, scorecard });
+  }
+
+  // Step 7c: Verify real IndexedDB cryptographic persistence across Page.reload() in Chromium!
+  const preReloadSnap = await evalJs(`window.__OAW_AGENT_NETWORK__.getSnapshot()`);
+  const preReloadEventCount = preReloadSnap.auditEvents.length;
+  const preReloadHeadHash = preReloadSnap.auditHeadHash;
+
+  await send('Page.reload', { ignoreCache: false });
+  await new Promise((r) => setTimeout(r, 300));
+  for (let i = 0; i < 60; i++) {
+    const ready = await evalJs(`Boolean(window.__OAW_AGENT_NETWORK__ && document.body.innerText.includes('READY ·'))`);
+    if (ready) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  const postReloadSnap = await evalJs(`window.__OAW_AGENT_NETWORK__.getSnapshot()`);
+  const postReloadChainCheck = await evalJs(`window.__OAW_AGENT_NETWORK__.rpc('oaw.verifyAuditChain', {})`);
+  assert.equal(postReloadSnap.hostThumbprint, hubThumbprint, 'Hub ECDSA P-256 JWK thumbprint MUST persist identically across Page.reload() via IndexedDB!');
+  assert.equal(postReloadSnap.restoredFromVault, true, 'Hub must report restoredFromVault === true after Page.reload()');
+  assert.equal(postReloadSnap.hostKeyExtractable, false, 'Restored Hub privateKey must remain extractable === false');
+  assert.ok(postReloadSnap.auditEvents.length > preReloadEventCount, `Merkle chain must retain prior ${preReloadEventCount} events + new reload events (got ${postReloadSnap.auditEvents.length})`);
+  assert.equal(postReloadChainCheck.result?.valid, true, 'SHA-256 Merkle audit chain continuity MUST remain valid across Page.reload()');
 
   assert.equal(consoleErrors.length, 0, `Unexpected browser console errors: ${consoleErrors.join(' | ')}`);
   assert.equal(pageErrors.length, 0, `Unexpected browser page errors: ${pageErrors.join(' | ')}`);
@@ -332,7 +366,32 @@ ${cliVerifierOutput.trim()}
 
 ---
 
-## 5. Production 4-Domain Multi-Origin Deployment Checklist (Cloudflare Pages / Vercel)
+## 5. Persistent IndexedDB Non-Extractable Key & Merkle Continuity Across \`Page.reload()\`
+
+- **Vault Storage Backend:** \`${postReloadSnap.vaultStorageMode}\` (native \`CryptoKey\` structured clone)
+- **Private Key \`extractable\` Flag:** \`${postReloadSnap.hostKeyExtractable}\` (physically impossible to export via \`crypto.subtle.exportKey\`)
+- **Pre-Reload Hub JWK Thumbprint:** \`${hubThumbprint}\`
+- **Post-Reload Hub JWK Thumbprint:** \`${postReloadSnap.hostThumbprint}\` (**EXACT MATCH**, \`restoredFromVault: ${postReloadSnap.restoredFromVault}\`)
+- **Merkle Audit Chain Across Reload:** \`${preReloadEventCount}\` events (\`${preReloadHeadHash.slice(0, 14)}…\`) → \`${postReloadSnap.auditEvents.length}\` events (\`${postReloadSnap.auditHeadHash.slice(0, 14)}…\`) · SHA-256 Integrity: **${postReloadChainCheck.result?.valid ? 'VALID' : 'INVALID'}**
+
+---
+
+## 6. Live WWAW MVP Profile 0.3 Conformance Scorecards (\`:4601–:4603\`)
+
+Every remote peer origin was audited live from the Hub using \`auditExternalWwawOrigin()\` (including live \`<iframe sandbox="allow-scripts">\` + ECDSA P-256 handshake):
+
+| Peer Origin | Score | Conformant | CORS Header | CORP Header | Sandbox ECDSA Handshake |
+| --- | :---: | :---: | --- | --- | --- |
+${conformanceScorecards
+  .map(
+    ({ peerId, scorecard }) =>
+      `| \`${peerId}\` (\`${scorecard.targetOrigin}\`) | **${scorecard.passedChecks}/${scorecard.totalChecks} (${scorecard.scorePct}%)** | ${scorecard.conformant ? 'PASS' : 'FAIL'} | \`${scorecard.headers.accessControlAllowOrigin ?? 'browser-enforced'}\` | \`${scorecard.headers.crossOriginResourcePolicy ?? 'n/a'}\` | \`${scorecard.sandboxHandshake?.peerThumbprint?.slice(0, 12) ?? 'n/a'}…\` (${scorecard.sandboxHandshake?.passed ? 'VERIFIED' : 'FAILED'}) |`,
+  )
+  .join('\n')}
+
+---
+
+## 7. Production 4-Domain Multi-Origin Deployment Checklist (Cloudflare Pages / Vercel)
 
 Use \`pnpm run prepare-multi-origin\` to generate 4 independent static bundles ready for 4 separate domains:
 
@@ -358,6 +417,8 @@ pnpm run prepare-multi-origin \\
   console.log(`  - 12/12 DOM/localStorage/cookie exfiltration probes blocked with real Blink/V8 SecurityError (origin="null")`);
   console.log(`  - Live federated mission executed in ${missionReport.durationMs}ms (${missionReport.verifiedSignaturesCount} ES256 signatures verified)`);
   console.log(`  - Offline CLI proof verifier: VALID CRYPTOGRAPHIC PROOF`);
+  console.log(`  - WWAW MVP 0.3 live conformance: 3/3 remote origins scored 10/10 PASS (with sandbox ECDSA handshake)`);
+  console.log(`  - IndexedDB persistence across Page.reload(): IDENTICAL non-extractable Hub JWK (${postReloadSnap.hostThumbprint}) + ${postReloadSnap.auditEvents.length} verified Merkle events`);
   console.log(`  - Wrote CROSS_ORIGIN_SECURITY_PROOF.md\n`);
 
   ws.close();

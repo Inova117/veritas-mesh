@@ -308,8 +308,13 @@ export function App() {
               <SecurityPanel
                 capabilities={snapshot.capabilities}
                 slyData={snapshot.slyData}
+                hostThumbprint={snapshot.hostThumbprint}
+                hostKeyExtractable={snapshot.hostKeyExtractable}
+                vaultStorageMode={snapshot.vaultStorageMode}
+                restoredFromVault={snapshot.restoredFromVault}
                 onToggleCapability={(peerId, cap, granted) => meshRuntime.toggleCapability(peerId, cap, granted)}
                 onUpdateSlyData={(key, value) => meshRuntime.updateSlyData(key, value)}
+                onResetCryptographicSession={() => meshRuntime.resetCryptographicSession()}
               />
             </div>
           )}

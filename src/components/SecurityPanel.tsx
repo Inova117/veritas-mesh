@@ -1,14 +1,19 @@
 import type React from 'react';
 import { useState } from 'react';
-import { Eye, EyeOff, Lock, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Lock, RotateCcw, ShieldAlert, ShieldCheck, Zap } from 'lucide-react';
 import type { CapabilityGrant, SecurityScanResult } from '../kernel/schema';
 import { scanForPromptInjection, type SlyDataEntry } from '../kernel/security';
 
 interface SecurityPanelProps {
   capabilities: CapabilityGrant[];
   slyData: SlyDataEntry[];
+  hostThumbprint: string;
+  hostKeyExtractable: boolean;
+  vaultStorageMode: 'indexeddb' | 'memory';
+  restoredFromVault: boolean;
   onToggleCapability: (peerId: string, capability: string, granted: boolean) => Promise<void>;
   onUpdateSlyData: (key: string, value: string) => Promise<void>;
+  onResetCryptographicSession: () => Promise<void>;
 }
 
 const RED_TEAM_PAYLOADS = [
@@ -33,12 +38,27 @@ const RED_TEAM_PAYLOADS = [
 export const SecurityPanel: React.FC<SecurityPanelProps> = ({
   capabilities,
   slyData,
+  hostThumbprint,
+  hostKeyExtractable,
+  vaultStorageMode,
+  restoredFromVault,
   onToggleCapability,
   onUpdateSlyData,
+  onResetCryptographicSession,
 }) => {
   const [revealSecrets, setRevealSecrets] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [testPayload, setTestPayload] = useState(RED_TEAM_PAYLOADS[0].text);
   const [scanResult, setScanResult] = useState<SecurityScanResult | null>(null);
+
+  const handleResetSession = async () => {
+    setResetting(true);
+    try {
+      await onResetCryptographicSession();
+    } finally {
+      setResetting(false);
+    }
+  };
 
   const runRedTeamScan = (text: string) => {
     const canaries = slyData.map((s) => s.value);
@@ -47,6 +67,38 @@ export const SecurityPanel: React.FC<SecurityPanelProps> = ({
 
   return (
     <div className="space-y-4">
+      <div className="p-3.5 rounded-md border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <KeyRound className="w-4 h-4 text-[#059669] shrink-0" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[#09090B]">
+                Persistent Browser Cryptographic Vault ({vaultStorageMode === 'indexeddb' ? 'IndexedDB' : 'Memory'})
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] border border-[#A7F3D0] font-mono text-[10px] text-[#047857]">
+                {hostKeyExtractable ? 'EXTRACTABLE' : 'NON-EXTRACTABLE CryptoKey'}
+              </span>
+              {restoredFromVault && (
+                <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] border border-[#BFDBFE] font-mono text-[10px] text-[#0055FF]">
+                  RESTORED ACROSS RELOAD
+                </span>
+              )}
+            </div>
+            <p className="font-mono text-[11px] text-[#71717A] mt-0.5">
+              Hub ECDSA P-256 JWK: <span className="text-[#09090B]">{hostThumbprint}</span> · Private key stored natively in IndexedDB (<code className="text-[#09090B]">extractable: false</code>).
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={resetting}
+          onClick={handleResetSession}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-[#FEF2F2] border border-[#E4E4E7] hover:border-[#FECACA] text-xs font-medium text-[#09090B] hover:text-[#B91C1C] cursor-pointer transition disabled:opacity-45"
+        >
+          <RotateCcw className={`w-3.5 h-3.5 ${resetting ? 'animate-spin' : ''}`} />
+          {resetting ? 'Resetting…' : 'Reset Cryptographic Session'}
+        </button>
+      </div>
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 items-stretch">
         <div className="rounded-md border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden flex flex-col">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#E4E4E7] bg-[#FAFAFA]">

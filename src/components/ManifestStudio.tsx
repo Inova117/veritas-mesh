@@ -15,6 +15,7 @@ import {
 import { exportManifestToNeuroSanHocon } from '../kernel/hocon';
 import type { MvpProfile03ValidationResult } from '../kernel/mvpProfile03';
 import type { AgentNetworkManifest } from '../kernel/schema';
+import { WwawConformanceAuditor } from './WwawConformanceAuditor';
 
 interface ManifestStudioProps {
   manifest: AgentNetworkManifest | null;
@@ -154,6 +155,8 @@ const res = await window.__OAW_AGENT_NETWORK__.rpc("oaw.orchestrate_mission", {
           </div>
         </div>
       )}
+
+      <WwawConformanceAuditor />
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <div className="rounded-md border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden flex flex-col">

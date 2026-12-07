@@ -15,34 +15,46 @@ import type { ProofVerificationReport, VerifiableProofBundle } from '../kernel/s
 
 interface ProofVerifierPanelProps {
   hasMission: boolean;
-  onExportLatest: () => VerifiableProofBundle;
+  onExportLatest: () => Promise<VerifiableProofBundle>;
+  getTrustedPublicKeys: () => Record<string, JsonWebKey>;
 }
 
-export const ProofVerifierPanel: React.FC<ProofVerifierPanelProps> = ({ hasMission, onExportLatest }) => {
+export const ProofVerifierPanel: React.FC<ProofVerifierPanelProps> = ({
+  hasMission,
+  onExportLatest,
+  getTrustedPublicKeys,
+}) => {
   const [bundleText, setBundleText] = useState<string>('');
   const [report, setReport] = useState<ProofVerificationReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tamperedHint, setTamperedHint] = useState<string | null>(null);
   const userEditedRef = useRef(false);
 
-  const runVerification = useCallback(async (rawJson: string) => {
-    setError(null);
-    try {
-      const parsed = JSON.parse(rawJson) as VerifiableProofBundle;
-      const res = await verifyProofBundle(parsed, { ignoreExpiryForArchivalProof: true });
-      setReport(res);
-    } catch (err) {
-      setReport(null);
-      setError(`Invalid proof JSON: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, []);
+  const runVerification = useCallback(
+    async (rawJson: string) => {
+      setError(null);
+      try {
+        const parsed = JSON.parse(rawJson) as VerifiableProofBundle;
+        const trustedPublicKeys = getTrustedPublicKeys();
+        const res = await verifyProofBundle(parsed, {
+          ignoreExpiryForArchivalProof: true,
+          trustedPublicKeys: Object.keys(trustedPublicKeys).length > 0 ? trustedPublicKeys : undefined,
+        });
+        setReport(res);
+      } catch (err) {
+        setReport(null);
+        setError(`Invalid proof JSON: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [getTrustedPublicKeys],
+  );
 
   const handleLoadLatest = useCallback(async () => {
     setError(null);
     setTamperedHint(null);
     userEditedRef.current = false;
     try {
-      const bundle = onExportLatest();
+      const bundle = await onExportLatest();
       const formatted = JSON.stringify(bundle, null, 2);
       setBundleText(formatted);
       await runVerification(formatted);
@@ -57,9 +69,9 @@ export const ProofVerifierPanel: React.FC<ProofVerifierPanelProps> = ({ hasMissi
     }
   }, [hasMission, handleLoadLatest]);
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     try {
-      const text = bundleText.trim() ? bundleText : JSON.stringify(onExportLatest(), null, 2);
+      const text = bundleText.trim() ? bundleText : JSON.stringify(await onExportLatest(), null, 2);
       const blob = new Blob([text], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

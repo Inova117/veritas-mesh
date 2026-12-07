@@ -1,12 +1,19 @@
 import {
+  canonicalJson,
+  computeBinaryMerkleRoot,
   computeJwkThumbprint,
   GENESIS_HASH,
   ReplayGuard,
+  sha256Hex,
+  signString,
   verifyAuditEventsList,
   verifySignedEnvelope,
+  verifyString,
+  type NodeCryptoIdentity,
 } from './crypto';
 import type {
   AuditEvent,
+  DiscoveredPeer,
   MissionReport,
   ProofBundlePublicKey,
   ProofVerificationCheck,
@@ -15,13 +22,57 @@ import type {
   VerifiableProofBundle,
 } from './schema';
 
-export function buildVerifiableProofBundle(params: {
+export function collectProofBundlePublicKeys(
+  hostIdentity: NodeCryptoIdentity,
+  peers: Iterable<DiscoveredPeer>,
+): Record<string, ProofBundlePublicKey> {
+  const publicKeys: Record<string, ProofBundlePublicKey> = {
+    [hostIdentity.nodeId]: {
+      peerId: hostIdentity.nodeId,
+      did: hostIdentity.did,
+      thumbprint: hostIdentity.thumbprint,
+      publicKeyJwk: hostIdentity.publicKeyJwk,
+      keyTrustStatus: 'hub-non-extractable',
+    },
+  };
+  for (const peer of peers) {
+    publicKeys[peer.peerId] = {
+      peerId: peer.peerId,
+      did: peer.did,
+      thumbprint: peer.keyThumbprint,
+      publicKeyJwk: peer.publicKeyJwk,
+      keyTrustStatus: peer.keyTrustStatus ?? 'self-asserted-unpinned',
+    };
+  }
+  return publicKeys;
+}
+
+export function buildBundleSignatureMaterial(bundle: {
+  host_did: string;
+  missionId: string;
+  genesis_hash: string;
+  head_hash: string;
+  merkle_root: string;
+  envelopes_count: number;
+}): string {
+  return canonicalJson({
+    host_did: bundle.host_did,
+    missionId: bundle.missionId,
+    genesis_hash: bundle.genesis_hash,
+    head_hash: bundle.head_hash,
+    merkle_root: bundle.merkle_root,
+    envelopes_count: bundle.envelopes_count,
+  });
+}
+
+export async function buildVerifiableProofBundle(params: {
   hostDid: string;
+  hostIdentity?: NodeCryptoIdentity | null;
   mission: MissionReport;
   publicKeys: Record<string, ProofBundlePublicKey>;
   auditEvents: AuditEvent[];
   protectedSlyHandles: string[];
-}): VerifiableProofBundle {
+}): Promise<VerifiableProofBundle> {
   const seenEnvelopeIds = new Set<string>();
   const envelopes: SignedEnvelope[] = [];
   for (const ev of params.auditEvents) {
@@ -29,6 +80,33 @@ export function buildVerifiableProofBundle(params: {
       seenEnvelopeIds.add(ev.envelope.id);
       envelopes.push(ev.envelope);
     }
+  }
+
+  const genesisHash = params.auditEvents.length > 0 ? params.auditEvents[0].prevHash : GENESIS_HASH;
+  const headHash =
+    params.auditEvents.length > 0
+      ? params.auditEvents[params.auditEvents.length - 1].eventHash
+      : GENESIS_HASH;
+  const merkleRoot = await computeBinaryMerkleRoot(params.auditEvents.map((e) => e.eventHash));
+
+  let hubBundleSignature: VerifiableProofBundle['hub_bundle_signature'];
+  if (params.hostIdentity) {
+    const material = buildBundleSignatureMaterial({
+      host_did: params.hostDid,
+      missionId: params.mission.missionId,
+      genesis_hash: genesisHash,
+      head_hash: headHash,
+      merkle_root: merkleRoot,
+      envelopes_count: envelopes.length,
+    });
+    const signedPayloadHash = await sha256Hex(material);
+    const signature = await signString(params.hostIdentity.privateKey, material);
+    hubBundleSignature = {
+      signerPeer: params.hostIdentity.nodeId,
+      thumbprint: params.hostIdentity.thumbprint,
+      signedPayloadHash,
+      signature,
+    };
   }
 
   return {
@@ -40,13 +118,12 @@ export function buildVerifiableProofBundle(params: {
     public_keys: params.publicKeys,
     envelopes,
     audit_chain: {
-      genesis_hash: params.auditEvents.length > 0 ? params.auditEvents[0].prevHash : GENESIS_HASH,
-      head_hash:
-        params.auditEvents.length > 0
-          ? params.auditEvents[params.auditEvents.length - 1].eventHash
-          : GENESIS_HASH,
+      genesis_hash: genesisHash,
+      head_hash: headHash,
+      merkle_root: merkleRoot,
       events: params.auditEvents,
     },
+    hub_bundle_signature: hubBundleSignature,
     sly_data_attestation: {
       protected_handles: params.protectedSlyHandles,
       raw_secrets_excluded: true,
@@ -56,58 +133,93 @@ export function buildVerifiableProofBundle(params: {
 
 export async function verifyProofBundle(
   bundle: VerifiableProofBundle,
-  options?: { ignoreExpiryForArchivalProof?: boolean },
+  options?: {
+    ignoreExpiryForArchivalProof?: boolean;
+    /** Pinned/resolved external public keys (peerId -> JsonWebKey). REQUIRED to prevent circular self-signed forgery. */
+    trustedPublicKeys?: Record<string, JsonWebKey>;
+    /** Explicit opt-in ONLY for structural offline inspection when no external key store is available. */
+    allowUnpinnedSelfContained?: boolean;
+    /** Additional secret strings that MUST NOT appear anywhere in the exported bundle. */
+    forbiddenSecrets?: string[];
+  },
 ): Promise<ProofVerificationReport> {
   const checks: ProofVerificationCheck[] = [];
   const envelopesFailed: Array<{ id: string; sourcePeer: string; reason: string }> = [];
 
-  // 1. Verify JWK thumbprints for all declared public keys
-  let jwkThumbprintsValid = true;
+  // 1. Key Trust Anchor & JWK Thumbprint Verification (NEVER trust arbitrary unpinned keys silently!)
   const keyEntries = Object.values(bundle.public_keys ?? {});
+  let jwkThumbprintsValid = keyEntries.length > 0;
   for (const keyEntry of keyEntries) {
     const computed = await computeJwkThumbprint(keyEntry.publicKeyJwk);
-    if (computed !== keyEntry.thumbprint) {
-      jwkThumbprintsValid = false;
-    }
+    if (computed !== keyEntry.thumbprint) jwkThumbprintsValid = false;
   }
+
+  const trustedMap = options?.trustedPublicKeys;
+  let trustAnchorValid = false;
+  let trustAnchorDetails = '';
+
+  if (trustedMap && Object.keys(trustedMap).length > 0) {
+    const unpinnedSigners: string[] = [];
+    for (const env of bundle.envelopes ?? []) {
+      const pinnedJwk = trustedMap[env.sourcePeer];
+      if (!pinnedJwk) {
+        unpinnedSigners.push(`${env.sourcePeer} (NOT_PINNED)`);
+        continue;
+      }
+      const pinnedThumb = await computeJwkThumbprint(pinnedJwk);
+      if (pinnedThumb !== env.publicKeyThumbprint) {
+        unpinnedSigners.push(`${env.sourcePeer} (KEY_MISMATCH)`);
+      }
+    }
+    if (bundle.hub_bundle_signature) {
+      const hubPinned = trustedMap[bundle.hub_bundle_signature.signerPeer];
+      if (!hubPinned || (await computeJwkThumbprint(hubPinned)) !== bundle.hub_bundle_signature.thumbprint) {
+        unpinnedSigners.push(`${bundle.hub_bundle_signature.signerPeer} (HUB_KEY_MISMATCH)`);
+      }
+    }
+    trustAnchorValid = jwkThumbprintsValid && unpinnedSigners.length === 0;
+    trustAnchorDetails = trustAnchorValid
+      ? `Verified all signers against externally pinned/resolved DID public keys (${Object.keys(trustedMap).length} trusted keys).`
+      : `UNTRUSTED_KEY_SOURCE: Forged or unpinned signer key(s) detected: ${unpinnedSigners.join(', ')}`;
+  } else if (options?.allowUnpinnedSelfContained) {
+    trustAnchorValid = jwkThumbprintsValid;
+    trustAnchorDetails = jwkThumbprintsValid
+      ? `Structural self-contained check only (${keyEntries.length} JWK thumbprints match; provide trustedPublicKeys for external identity pinning).`
+      : 'One or more public JWK thumbprints do not match their key coordinates.';
+  } else {
+    trustAnchorValid = false;
+    trustAnchorDetails =
+      'UNVERIFIED_KEY_SOURCE: Bundle embeds self-supplied keys with no externally pinned/resolved trustedPublicKeys supplied. Refusing circular self-validation.';
+  }
+
   checks.push({
     id: 'jwk_thumbprints',
-    label: 'ECDSA P-256 Public JWK Thumbprints',
-    passed: jwkThumbprintsValid && keyEntries.length > 0,
-    details: jwkThumbprintsValid
-      ? `Verified SHA-256 JWK thumbprints for ${keyEntries.length} cryptographic node identities.`
-      : 'One or more public JWK thumbprints do not match their key coordinates!',
+    label: 'Pinned Public Key Trust Anchor & JWK Thumbprints',
+    passed: trustAnchorValid,
+    details: trustAnchorDetails,
   });
 
-  // 2. Verify every signed JSON-RPC 2.0 envelope (payloadHash + ECDSA P-256 signature)
+  // 2. Verify every signed JSON-RPC 2.0 envelope (preferring pinned trustedPublicKeys when available)
   let envelopesVerified = 0;
   const replayGuard = new ReplayGuard();
   let replayCheckValid = true;
   let replayFailureReason = '';
 
   for (const env of bundle.envelopes ?? []) {
-    const keyRecord = bundle.public_keys[env.sourcePeer];
-    if (!keyRecord) {
-      envelopesFailed.push({
-        id: env.id,
-        sourcePeer: env.sourcePeer,
-        reason: `UNKNOWN_SIGNER_PUBLIC_KEY (${env.sourcePeer})`,
-      });
+    const pinnedJwk = trustedMap?.[env.sourcePeer];
+    const verificationJwk = pinnedJwk ?? bundle.public_keys?.[env.sourcePeer]?.publicKeyJwk;
+    if (!verificationJwk) {
+      envelopesFailed.push({ id: env.id, sourcePeer: env.sourcePeer, reason: `UNKNOWN_SIGNER_PUBLIC_KEY (${env.sourcePeer})` });
       continue;
     }
 
-    const res = await verifySignedEnvelope(env, keyRecord.publicKeyJwk);
+    const res = await verifySignedEnvelope(env, verificationJwk);
     if (!res.valid) {
-      envelopesFailed.push({
-        id: env.id,
-        sourcePeer: env.sourcePeer,
-        reason: res.reason ?? 'SIGNATURE_INVALID',
-      });
+      envelopesFailed.push({ id: env.id, sourcePeer: env.sourcePeer, reason: res.reason ?? 'SIGNATURE_INVALID' });
     } else {
       envelopesVerified += 1;
     }
 
-    // Check nonce uniqueness (replay protection)
     const refNow = options?.ignoreExpiryForArchivalProof ? Date.parse(env.timestamp) + 1000 : Date.now();
     const replay = replayGuard.validateAndRecord(env, Number.isFinite(refNow) ? refNow : Date.now());
     if (!replay.ok) {
@@ -122,7 +234,7 @@ export async function verifyProofBundle(
     passed: envelopesFailed.length === 0 && envelopesVerified > 0,
     details:
       envelopesFailed.length === 0
-        ? `All ${envelopesVerified} JSON-RPC envelopes passed canonical payloadHash + ECDSA P-256 signature checks.`
+        ? `All ${envelopesVerified} JSON-RPC envelopes passed canonical payloadHash + ECDSA P-256 verification.`
         : `${envelopesFailed.length} envelope(s) FAILED verification: ${envelopesFailed.map((f) => `${f.id} (${f.reason})`).join(', ')}`,
   });
 
@@ -131,51 +243,80 @@ export async function verifyProofBundle(
     label: 'Anti-Replay Nonce & Expiry Integrity',
     passed: replayCheckValid,
     details: replayCheckValid
-      ? `All ${bundle.envelopes.length} envelopes carry unique 128-bit cryptographic nonces within valid TTL.`
+      ? `All ${(bundle.envelopes ?? []).length} envelopes carry unique 128-bit cryptographic nonces within valid TTL.`
       : `Replay / TTL violation detected: ${replayFailureReason}`,
   });
 
-  // 3. Verify SHA-256 Merkle Audit Chain from genesis to head
-  const merkle = await verifyAuditEventsList(
+  // 3. Verify Signed SHA-256 Hash Chain + Binary Merkle Root + Hub Bundle Signature
+  const chainRes = await verifyAuditEventsList(
     bundle.audit_chain?.events ?? [],
     bundle.audit_chain?.genesis_hash ?? GENESIS_HASH,
   );
-  const headMatches = merkle.valid && merkle.headHash === bundle.audit_chain?.head_hash;
+  const headMatches = chainRes.valid && chainRes.headHash === bundle.audit_chain?.head_hash;
+  const merkleRootMatches =
+    !bundle.audit_chain?.merkle_root || chainRes.merkleRoot === bundle.audit_chain.merkle_root;
 
+  let hubSigValid = true;
+  let hubSigDetail = '';
+  if (bundle.hub_bundle_signature) {
+    const hubJwk =
+      trustedMap?.[bundle.hub_bundle_signature.signerPeer] ??
+      bundle.public_keys?.[bundle.hub_bundle_signature.signerPeer]?.publicKeyJwk;
+    if (!hubJwk) {
+      hubSigValid = false;
+      hubSigDetail = 'Missing Hub public key for bundle signature.';
+    } else {
+      const material = buildBundleSignatureMaterial({
+        host_did: bundle.host_did,
+        missionId: bundle.mission.missionId,
+        genesis_hash: bundle.audit_chain.genesis_hash,
+        head_hash: bundle.audit_chain.head_hash,
+        merkle_root: bundle.audit_chain.merkle_root ?? chainRes.merkleRoot,
+        envelopes_count: (bundle.envelopes ?? []).length,
+      });
+      hubSigValid = await verifyString(hubJwk, material, bundle.hub_bundle_signature.signature);
+      hubSigDetail = hubSigValid ? 'Hub ES256 bundle signature VALID.' : 'Hub ES256 bundle signature INVALID!';
+    }
+  }
+
+  const auditChainValid = headMatches && merkleRootMatches && hubSigValid;
   checks.push({
     id: 'merkle_audit_chain',
-    label: 'SHA-256 Merkle Audit Chain Continuity',
-    passed: headMatches,
-    details: headMatches
-      ? `SHA-256 chain intact across all ${merkle.checkedCount} events (head ${merkle.headHash.slice(0, 16)}…).`
-      : merkle.brokenAtSeq
-        ? `TAMPER DETECTED at audit event #${merkle.brokenAtSeq}! Hash chain broken.`
-        : 'Declared head_hash does not match recomputed Merkle chain tip.',
+    label: 'Signed SHA-256 Hash Chain & Binary Merkle Root',
+    passed: auditChainValid,
+    details: auditChainValid
+      ? `SHA-256 chain & binary Merkle root (${chainRes.merkleRoot.slice(0, 14)}…) verified across ${chainRes.checkedCount} events. ${hubSigDetail}`
+      : chainRes.brokenAtSeq
+        ? `TAMPER DETECTED at audit event #${chainRes.brokenAtSeq}! Hash chain broken.`
+        : !merkleRootMatches
+          ? 'Recomputed binary SHA-256 Merkle root does not match declared merkle_root.'
+          : !hubSigValid
+            ? hubSigDetail
+            : 'Declared head_hash does not match recomputed chain tip.',
   });
 
-  // 4. Verify sly_data boundary attestation (canary must never appear in exported bundle)
+  // 4. Verify sly_data boundary attestation
   const serializedBundle = JSON.stringify(bundle);
-  const canaryLeaked = serializedBundle.includes('OAW-CANARY-9F4B-77C1-DO-NOT-LEAK');
+  const secretsToScan = ['OAW-CANARY-9F4B-77C1-DO-NOT-LEAK', ...(options?.forbiddenSecrets ?? [])].filter(Boolean);
+  const leakedSecret = secretsToScan.find((s) => serializedBundle.includes(s));
   checks.push({
     id: 'sly_data_boundary',
     label: 'sly_data Zero-Leak Privacy Boundary',
-    passed: !canaryLeaked && Boolean(bundle.sly_data_attestation?.raw_secrets_excluded),
-    details: !canaryLeaked
-      ? `Zero raw sly_data canary secrets present anywhere in proof bundle (${bundle.sly_data_attestation?.protected_handles?.length ?? 0} handles attested).`
-      : 'CRITICAL: Raw sly_data canary secret detected inside proof bundle!',
+    passed: !leakedSecret && Boolean(bundle.sly_data_attestation?.raw_secrets_excluded),
+    details: !leakedSecret
+      ? `Zero raw sly_data secrets present anywhere in proof bundle (${bundle.sly_data_attestation?.protected_handles?.length ?? 0} handles attested).`
+      : 'CRITICAL: Raw sly_data secret detected inside proof bundle!',
   });
 
-  const valid = checks.every((c) => c.passed);
-
   return {
-    valid,
+    valid: checks.every((c) => c.passed),
     checkedAt: new Date().toISOString(),
     checks,
     envelopesVerified,
     envelopesFailed,
-    merkleChainValid: headMatches,
-    merkleBrokenAtSeq: merkle.brokenAtSeq,
-    jwkThumbprintsValid,
+    merkleChainValid: auditChainValid,
+    merkleBrokenAtSeq: chainRes.brokenAtSeq,
+    jwkThumbprintsValid: trustAnchorValid,
     replayCheckValid,
   };
 }

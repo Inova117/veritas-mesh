@@ -113,31 +113,56 @@ export class SlyDataVault {
     const biomarkerTokens = Array.from(
       new Set(
         biomarkersRaw
-          .split(/[,;/\s]+/)
+          .split(/[,;/]+/)
           .flatMap((t) => {
             const cleaned = t.replace(/[>=<]+\d+%?/g, '').trim().toLowerCase();
             const rootGene = cleaned.split('-')[0];
             return [cleaned, rootGene];
           })
-          .filter((t) => t.length >= 3),
+          .filter((t) => t.length >= 2),
       ),
     );
 
     const allergyTokens = allergiesRaw
       .split(/[,;/]+/)
       .map((t) => t.trim().toLowerCase())
-      .filter((t) => t.length >= 3);
+      .filter((t) => t.length >= 2);
 
     const matchedTrials = studies.map((study) => {
-      const corpus = `${study.title} ${study.eligibility_criteria}`.toLowerCase();
-      const minAgeNum = Number((study.min_age.match(/\d+/) ?? ['18'])[0]);
-      const ageOk = Number.isFinite(patientAge) ? patientAge >= minAgeNum : true;
-      const allergyConflict = allergyTokens.some((a) => corpus.includes(a));
-      const biomarkerHit = biomarkerTokens.some((b) => corpus.includes(b));
+      const rawCriteria = String(study.eligibility_criteria ?? '');
+      // Parse Inclusion vs Exclusion criteria sections structurally instead of blind substring matching
+      const exclSplit = rawCriteria.split(/exclusion\s+criteria\s*:?/i);
+      const inclusionText = `${study.title}\n${exclSplit[0] ?? ''}`.toLowerCase();
+      const exclusionText = (exclSplit[1] ?? '').toLowerCase();
+
+      // Structured numeric age-range parsing (minimum AND maximum age bounds)
+      const minAgeMatch = `${study.min_age} ${inclusionText}`.match(/(?:age\s*(?:>=|≥|at least|minimum)?\s*|^)(\d{1,3})\s*(?:years?|yrs?)/i);
+      const maxAgeMatch = rawCriteria.match(/(?:max(?:imum)?\s+age|age\s*(?:<=|≤|under|up to))\s*(\d{1,3})\s*(?:years?|yrs?)/i);
+      const minAgeNum = minAgeMatch ? Number(minAgeMatch[1]) : 18;
+      const maxAgeNum = maxAgeMatch ? Number(maxAgeMatch[1]) : 120;
+      const ageOk = Number.isFinite(patientAge) ? patientAge >= minAgeNum && patientAge <= maxAgeNum : true;
+
+      // Check allergy contraindication in trial intervention/title/inclusion OR explicit exclusion mentioning hypersensitivity
+      const allergyConflict = allergyTokens.some((allergy) => {
+        const re = new RegExp(`\\b${allergy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        return re.test(inclusionText) || re.test(exclusionText);
+      });
+
+      // Biomarker must match Inclusion criteria AND NOT be explicitly excluded
+      const biomarkerExcluded = biomarkerTokens.some((b) => {
+        const re = new RegExp(`\\b${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        return exclusionText.length > 0 && re.test(exclusionText);
+      });
+      const biomarkerHit =
+        !biomarkerExcluded &&
+        biomarkerTokens.some((b) => {
+          const re = new RegExp(`\\b${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+          return re.test(inclusionText);
+        });
 
       let eligibilityVerdict: LocalClinicalMatchResult['matchedTrials'][number]['eligibilityVerdict'] =
         'ELIGIBLE_CANDIDATE';
-      if (!ageOk) eligibilityVerdict = 'AGE_INELIGIBLE';
+      if (!ageOk || biomarkerExcluded) eligibilityVerdict = 'AGE_INELIGIBLE';
       else if (allergyConflict) eligibilityVerdict = 'CONTRAINDICATED_ALLERGY';
       else if (biomarkerHit) eligibilityVerdict = 'HIGH_MATCH';
 
@@ -188,15 +213,42 @@ export class SlyDataVault {
     };
   }
 
+  /**
+   * Scrubs ALL sly_data secrets regardless of length (including short values like `patient_age = "58"`
+   * and individual comma-separated biomarker/allergy tokens) before crossing any peer or LLM boundary.
+   */
   scrubOutboundText(text: string): { scrubbed: string; redactedKeys: string[] } {
     let scrubbed = text;
-    const redactedKeys: string[] = [];
+    const redactedSet = new Set<string>();
+
     for (const entry of this.entries.values()) {
-      if (entry.value.length >= 4 && scrubbed.includes(entry.value)) {
-        scrubbed = scrubbed.split(entry.value).join(`[REDACTED:${entry.handle}]`);
-        redactedKeys.push(entry.key);
+      const val = entry.value.trim();
+      if (!val) continue;
+
+      const escapedFull = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const fullPattern =
+        val.length < 4 ? new RegExp(`\\b${escapedFull}\\b`, 'gi') : new RegExp(escapedFull, 'gi');
+      if (fullPattern.test(scrubbed)) {
+        fullPattern.lastIndex = 0;
+        scrubbed = scrubbed.replace(fullPattern, `[REDACTED:${entry.handle}]`);
+        redactedSet.add(entry.key);
+      }
+
+      // Also scrub individual comma-separated sub-tokens (e.g., "EGFR-L858R", "Carboplatin", "Sulfa")
+      if (val.includes(',')) {
+        for (const sub of val.split(',').map((s) => s.trim()).filter((s) => s.length >= 2)) {
+          const escSub = sub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const subPattern =
+            sub.length < 4 ? new RegExp(`\\b${escSub}\\b`, 'gi') : new RegExp(escSub, 'gi');
+          if (subPattern.test(scrubbed)) {
+            subPattern.lastIndex = 0;
+            scrubbed = scrubbed.replace(subPattern, `[REDACTED:${entry.handle}]`);
+            redactedSet.add(entry.key);
+          }
+        }
       }
     }
-    return { scrubbed, redactedKeys };
+
+    return { scrubbed, redactedKeys: Array.from(redactedSet) };
   }
 }

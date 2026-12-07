@@ -3,6 +3,10 @@ import { canonicalJson, sha256Hex } from './ecdsa';
 
 export const GENESIS_HASH = '0000000000000000000000000000000000000000000000000000000000000000';
 
+/**
+ * Canonical preimage hashing EVERY field of an audit record — including `metadata` and `latencyMs` —
+ * so mutating any audit field breaks SHA-256 chain continuity.
+ */
 export function buildAuditEventPreimage(ev: {
   seq: number;
   id: string;
@@ -13,6 +17,8 @@ export function buildAuditEventPreimage(ev: {
   targetPeer: string;
   summary: string;
   capability?: string;
+  latencyMs?: number;
+  metadata?: Record<string, unknown>;
   envelopeId?: string | null;
   envelopeSig?: string | null;
   prevHash: string;
@@ -27,10 +33,30 @@ export function buildAuditEventPreimage(ev: {
     targetPeer: ev.targetPeer,
     summary: ev.summary,
     capability: ev.capability ?? null,
+    latencyMs: ev.latencyMs ?? null,
+    metadata: ev.metadata ?? null,
     envelopeId: ev.envelopeId ?? null,
     envelopeSig: ev.envelopeSig ?? null,
     prevHash: ev.prevHash,
   });
+}
+
+/**
+ * Computes a genuine binary SHA-256 Merkle root over an ordered list of leaf hashes.
+ */
+export async function computeBinaryMerkleRoot(leafHashes: string[]): Promise<string> {
+  if (leafHashes.length === 0) return GENESIS_HASH;
+  let layer = [...leafHashes];
+  while (layer.length > 1) {
+    const next: string[] = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      const left = layer[i];
+      const right = layer[i + 1] ?? left;
+      next.push(await sha256Hex(`${left}:${right}`));
+    }
+    layer = next;
+  }
+  return layer[0];
 }
 
 export async function verifyAuditEventsList(
@@ -41,8 +67,11 @@ export async function verifyAuditEventsList(
   checkedCount: number;
   brokenAtSeq?: number;
   headHash: string;
+  merkleRoot: string;
 }> {
   let expectedPrev = genesisHash;
+  const leafHashes: string[] = [];
+
   for (const ev of events) {
     if (ev.prevHash !== expectedPrev) {
       return {
@@ -50,6 +79,7 @@ export async function verifyAuditEventsList(
         checkedCount: ev.seq,
         brokenAtSeq: ev.seq,
         headHash: events.length > 0 ? events[events.length - 1].eventHash : genesisHash,
+        merkleRoot: await computeBinaryMerkleRoot(leafHashes),
       };
     }
     const preimage = buildAuditEventPreimage({
@@ -62,6 +92,8 @@ export async function verifyAuditEventsList(
       targetPeer: ev.targetPeer,
       summary: ev.summary,
       capability: ev.capability,
+      latencyMs: ev.latencyMs,
+      metadata: ev.metadata,
       envelopeId: ev.envelope?.id ?? null,
       envelopeSig: ev.envelope?.signature ?? null,
       prevHash: ev.prevHash,
@@ -73,15 +105,18 @@ export async function verifyAuditEventsList(
         checkedCount: ev.seq,
         brokenAtSeq: ev.seq,
         headHash: events.length > 0 ? events[events.length - 1].eventHash : genesisHash,
+        merkleRoot: await computeBinaryMerkleRoot(leafHashes),
       };
     }
     expectedPrev = ev.eventHash;
+    leafHashes.push(ev.eventHash);
   }
 
   return {
     valid: true,
     checkedCount: events.length,
     headHash: events.length > 0 ? events[events.length - 1].eventHash : genesisHash,
+    merkleRoot: await computeBinaryMerkleRoot(leafHashes),
   };
 }
 
@@ -157,6 +192,8 @@ export class AuditChain {
         targetPeer: input.targetPeer,
         summary: input.summary,
         capability: input.capability,
+        latencyMs: input.latencyMs,
+        metadata: input.metadata,
         envelopeId: input.envelope?.id ?? null,
         envelopeSig: input.envelope?.signature ?? null,
         prevHash,

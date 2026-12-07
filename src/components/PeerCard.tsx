@@ -25,9 +25,32 @@ export const PeerCard: React.FC<PeerCardProps> = ({ peer, onQuickInvoke }) => {
             </div>
             <div className="font-mono text-[10.5px] text-[#71717A] mt-0.5">{peer.did}</div>
           </div>
-          <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#F4F4F5] border border-[#E4E4E7] text-[#52525B]">
-            {peer.transport === 'iframe-sandbox' ? 'IFRAME' : 'WORKER'}
-          </span>
+          <div className="flex flex-col items-end gap-1">
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                peer.degradedFallback || peer.transport === 'degraded-in-process'
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                  : 'bg-[#F4F4F5] border-[#E4E4E7] text-[#52525B]'
+              }`}
+            >
+              {peer.degradedFallback || peer.transport === 'degraded-in-process'
+                ? 'DEGRADED FALLBACK'
+                : peer.transport === 'iframe-sandbox'
+                  ? 'IFRAME SANDBOX'
+                  : 'WORKER'}
+            </span>
+            {peer.keyTrustStatus && (
+              <span
+                className={`px-1.5 py-0.2 rounded text-[9.5px] font-mono border ${
+                  peer.keyTrustStatus === 'did-web-pinned'
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                }`}
+              >
+                {peer.keyTrustStatus === 'did-web-pinned' ? 'did:web PINNED' : 'UNPINNED KEY'}
+              </span>
+            )}
+          </div>
         </div>
 
         <p className="text-xs text-[#52525B] leading-relaxed">{peer.manifest.description}</p>

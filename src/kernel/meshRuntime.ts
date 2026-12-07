@@ -11,9 +11,10 @@ import {
   type RunMissionInput,
 } from './missionExecutor';
 import type { MvpProfile03ValidationResult } from './mvpProfile03';
+import { discoverMcpStreamableHttpServer } from './mcpClient';
 import { mountCrossOriginPeerCluster, mountPeerSandbox, runPeerSandboxSecurityProbe } from './peerMount';
 import { PersistentCryptoVault, type VaultStorageBackend } from './persistentVault';
-import { buildVerifiableProofBundle } from './proofBundle';
+import { buildVerifiableProofBundle, collectProofBundlePublicKeys } from './proofBundle';
 import { DEFAULT_BYOK_CONFIG } from './providers';
 import { bootVeritasMeshRuntime } from './runtimeBoot';
 import type { HitlDecisionHandler, MeshSnapshot, SnapshotListener } from './runtimeTypes';
@@ -27,7 +28,6 @@ import type {
   MissionStepResult,
   PeerExecutionTransport,
   PendingCapabilityRequest,
-  ProofBundlePublicKey,
   SignedEnvelope,
   VerifiableProofBundle,
 } from './schema';
@@ -98,6 +98,13 @@ export class VeritasMeshRuntime {
       connectCrossOriginPeers: (origins) => this.connectCrossOriginPeers(origins),
       runIframeSecurityProbe: (peerId) => this.runIframeSecurityProbe(peerId),
       resetCryptographicSession: () => this.resetCryptographicSession(),
+      isMountedPeerWindow: (source) => {
+        if (!source) return false;
+        for (const t of this.transports.values()) {
+          if (t.getIframeWindow?.() === source) return true;
+        }
+        return false;
+      },
       getSnapshot: () => this.getSnapshot(),
       auditChain: this.auditChain,
       slyVault: this.slyVault,
@@ -195,17 +202,10 @@ export class VeritasMeshRuntime {
 
   async resetCryptographicSession(): Promise<void> {
     for (const transport of this.transports.values()) transport.terminate();
-    this.transports.clear();
-    this.peers.clear();
-    this.auditChain.clear();
-    this.replayGuard.clear();
-    this.capabilityManager = new CapabilityManager();
-    this.slyVault = new SlyDataVault();
-    this.hostIdentity = null;
-    this.lastMissionReport = null;
-    this.restoredFromVault = false;
-    this.initialized = false;
-    this.bootPromise = null;
+    this.transports.clear(); this.peers.clear(); this.auditChain.clear(); this.replayGuard.clear();
+    this.capabilityManager = new CapabilityManager(); this.slyVault = new SlyDataVault();
+    this.hostIdentity = null; this.lastMissionReport = null; this.restoredFromVault = false;
+    this.initialized = false; this.bootPromise = null;
     await this.persistentVault.resetAll();
     this.emit();
     await this.boot(this.lastManifestLoader);
@@ -213,23 +213,14 @@ export class VeritasMeshRuntime {
 
   async setPreferredTransport(transport: PeerExecutionTransport): Promise<void> {
     this.preferredTransport = transport;
-    await Promise.all(
-      Array.from(this.peers.values())
-        .filter((p) => Boolean(p.siteUrl))
-        .map((p) =>
-          mountPeerSandbox(this.getMountHost(), {
-            peerId: p.peerId,
-            manifestUrl: p.manifestUrl,
-            rawManifest: p.manifest,
-            originType: p.originType,
-            trustTier: p.trustTier,
-            siteUrl: p.siteUrl,
-            defaultGrant: true,
-            requestedTransport: transport,
-            deferSignAll: true,
-          }),
-        ),
+    const tasks = Array.from(this.peers.values()).filter((p) => Boolean(p.siteUrl)).map((p) =>
+      mountPeerSandbox(this.getMountHost(), {
+        peerId: p.peerId, manifestUrl: p.manifestUrl, rawManifest: p.manifest,
+        originType: p.originType, trustTier: p.trustTier, siteUrl: p.siteUrl,
+        defaultGrant: true, requestedTransport: transport, deferSignAll: true,
+      }),
     );
+    await Promise.all(tasks);
     if (this.hostIdentity) await this.capabilityManager.signAll(this.hostIdentity);
     this.emit();
   }
@@ -328,16 +319,40 @@ export class VeritasMeshRuntime {
     return report;
   }
 
-  exportProofBundle(mission?: MissionReport): VerifiableProofBundle {
+  async discoverMcpServer(endpointUrl: string, defaultGrant = false): Promise<DiscoveredPeer> {
+    const discovered = await discoverMcpStreamableHttpServer(endpointUrl);
+    const peer = await mountPeerSandbox(this.getMountHost(), {
+      peerId: discovered.peerId,
+      manifestUrl: endpointUrl,
+      rawManifest: discovered.manifest,
+      originType: 'mcp-streamable-http',
+      trustTier: 'untrusted',
+      defaultGrant,
+    });
+    this.emit();
+    return peer;
+  }
+
+  getPinnedPublicKeys(): Record<string, JsonWebKey> {
+    const map: Record<string, JsonWebKey> = {};
+    if (this.hostIdentity) map[this.hostIdentity.nodeId] = this.hostIdentity.publicKeyJwk;
+    for (const peer of this.peers.values()) map[peer.peerId] = peer.publicKeyJwk;
+    return map;
+  }
+
+  getExternalBridge(): ExternalAgentBridge { return this.bridge; }
+
+  async exportProofBundle(mission?: MissionReport): Promise<VerifiableProofBundle> {
     const targetMission = mission ?? this.lastMissionReport;
     if (!targetMission || !this.hostIdentity) throw new Error('Run a federated mission first before exporting a proof bundle.');
-    const publicKeys: Record<string, ProofBundlePublicKey> = {
-      [this.hostIdentity.nodeId]: { peerId: this.hostIdentity.nodeId, did: this.hostIdentity.did, thumbprint: this.hostIdentity.thumbprint, publicKeyJwk: this.hostIdentity.publicKeyJwk },
-    };
-    for (const peer of this.peers.values()) {
-      publicKeys[peer.peerId] = { peerId: peer.peerId, did: peer.did, thumbprint: peer.keyThumbprint, publicKeyJwk: peer.publicKeyJwk };
-    }
-    return buildVerifiableProofBundle({ hostDid: this.hostIdentity.did, mission: targetMission, publicKeys, auditEvents: this.auditChain.getEvents(), protectedSlyHandles: this.slyVault.listEntries().map((e) => e.handle) });
+    return buildVerifiableProofBundle({
+      hostDid: this.hostIdentity.did,
+      hostIdentity: this.hostIdentity,
+      mission: targetMission,
+      publicKeys: collectProofBundlePublicKeys(this.hostIdentity, this.peers.values()),
+      auditEvents: this.auditChain.getEvents(),
+      protectedSlyHandles: this.slyVault.listEntries().map((e) => e.handle),
+    });
   }
 
   setByokConfig(next: Partial<ByokConfig>): void { this.byokConfig = mergeByokConfig(this.byokConfig, next); this.emit(); }

@@ -280,7 +280,17 @@ export const TopologyGraph: React.FC<TopologyGraphProps> = ({ snapshot }) => {
                     fontFamily="IBM Plex Mono, monospace"
                   >
                     {snapshot.initialized
-                      ? `READY · ${snapshot.realWebWorkersCount || snapshot.peers.length + 1} Workers · ES256`
+                      ? (() => {
+                          const iframes = snapshot.peers.filter((p) => p.transport === 'iframe-sandbox').length;
+                          const degraded = snapshot.peers.filter((p) => p.degradedFallback || p.transport === 'degraded-in-process').length;
+                          const label =
+                            iframes > 0
+                              ? `${iframes} Iframes`
+                              : degraded > 0
+                                ? `${degraded} DEGRADED`
+                                : `${snapshot.realWebWorkersCount || snapshot.peers.length} Workers`;
+                          return `READY · ${label} · ES256`;
+                        })()
                       : 'Initializing Kernel…'}
                   </text>
                 )}

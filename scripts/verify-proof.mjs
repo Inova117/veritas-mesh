@@ -4,7 +4,8 @@
  * Zero third-party dependencies — uses native Node.js WebCrypto (crypto.subtle).
  *
  * Usage:
- *   node scripts/verify-proof.mjs path/to/mission.oaw-proof.json
+ *   node scripts/verify-proof.mjs <file.oaw-proof.json> --trusted-keys <pinned-keys.json>
+ *   node scripts/verify-proof.mjs <file.oaw-proof.json> --allow-unpinned   (structural-only check)
  */
 
 import { readFileSync } from 'node:fs';
@@ -38,6 +39,21 @@ async function sha256Hex(str) {
   return bytesToHex(new Uint8Array(digest));
 }
 
+async function computeBinaryMerkleRoot(leafHashes) {
+  if (leafHashes.length === 0) return GENESIS_HASH;
+  let layer = [...leafHashes];
+  while (layer.length > 1) {
+    const next = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      const left = layer[i];
+      const right = layer[i + 1] ?? left;
+      next.push(await sha256Hex(`${left}:${right}`));
+    }
+    layer = next;
+  }
+  return layer[0];
+}
+
 async function computeJwkThumbprint(jwk) {
   return (await sha256Hex(canonicalJson({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }))).slice(0, 24);
 }
@@ -62,9 +78,16 @@ async function verifyEcdsa(jwk, message, sigB64) {
 async function main() {
   const fileArg = process.argv[2];
   if (!fileArg) {
-    console.error('Usage: node scripts/verify-proof.mjs <file.oaw-proof.json>');
+    console.error('Usage: node scripts/verify-proof.mjs <file.oaw-proof.json> [--trusted-keys <keys.json> | --allow-unpinned]');
     process.exit(2);
   }
+
+  const trustedKeysIdx = process.argv.indexOf('--trusted-keys');
+  const trustedKeysPath = trustedKeysIdx !== -1 ? process.argv[trustedKeysIdx + 1] : null;
+  const allowUnpinned = process.argv.includes('--allow-unpinned');
+  const trustedKeys = trustedKeysPath
+    ? JSON.parse(readFileSync(resolve(process.cwd(), trustedKeysPath), 'utf8'))
+    : null;
 
   const bundle = JSON.parse(readFileSync(resolve(process.cwd(), fileArg), 'utf8'));
   let allPassed = true;
@@ -73,9 +96,10 @@ async function main() {
   console.log(`File:      ${fileArg}`);
   console.log(`Protocol:  ${bundle.protocol} (v${bundle.proof_version})`);
   console.log(`Host DID:  ${bundle.host_did}`);
-  console.log(`Mission:   ${bundle.mission?.missionId ?? 'unknown'}\n`);
+  console.log(`Mission:   ${bundle.mission?.missionId ?? 'unknown'}`);
+  console.log(`Key Mode:  ${trustedKeys ? `PINNED (${Object.keys(trustedKeys).length} external keys)` : allowUnpinned ? 'UNPINNED (structural-only)' : 'STRICT (missing --trusted-keys)'}\n`);
 
-  // 1. Verify JWK thumbprints
+  // 1. Verify Key Trust Anchor + JWK thumbprints
   const keys = Object.values(bundle.public_keys || {});
   let jwkOk = keys.length > 0;
   for (const k of keys) {
@@ -85,7 +109,22 @@ async function main() {
       console.error(`FAIL [JWK]: Thumbprint mismatch for ${k.peerId}`);
     }
   }
-  console.log(`${jwkOk ? 'PASS' : 'FAIL'} [1/4] Public JWK Thumbprints (${keys.length} nodes)`);
+  if (trustedKeys) {
+    for (const env of bundle.envelopes || []) {
+      const pinned = trustedKeys[env.sourcePeer];
+      if (!pinned) {
+        jwkOk = false;
+        console.error(`FAIL [TRUST_ANCHOR]: Signer "${env.sourcePeer}" not present in --trusted-keys`);
+      } else if ((await computeJwkThumbprint(pinned)) !== env.publicKeyThumbprint) {
+        jwkOk = false;
+        console.error(`FAIL [TRUST_ANCHOR]: Signer "${env.sourcePeer}" key does not match pinned trusted key`);
+      }
+    }
+  } else if (!allowUnpinned) {
+    jwkOk = false;
+    console.error('FAIL [UNVERIFIED_KEY_SOURCE]: No --trusted-keys provided. Refusing circular self-validation (pass --trusted-keys <file> or --allow-unpinned).');
+  }
+  console.log(`${jwkOk ? 'PASS' : 'FAIL'} [1/5] Pinned Key Trust Anchor & JWK Thumbprints (${keys.length} nodes)`);
   if (!jwkOk) allPassed = false;
 
   // 2. Verify ECDSA P-256 Envelopes + Replay Nonces
@@ -93,8 +132,8 @@ async function main() {
   let envOk = (bundle.envelopes || []).length > 0;
   let verifiedCount = 0;
   for (const env of bundle.envelopes || []) {
-    const keyRec = bundle.public_keys?.[env.sourcePeer];
-    if (!keyRec) {
+    const verificationJwk = trustedKeys?.[env.sourcePeer] ?? bundle.public_keys?.[env.sourcePeer]?.publicKeyJwk;
+    if (!verificationJwk) {
       envOk = false;
       console.error(`FAIL [ENV]: Missing public key for ${env.sourcePeer} (${env.id})`);
       continue;
@@ -112,7 +151,7 @@ async function main() {
       continue;
     }
 
-    const material = canonicalJson({
+    const materialObj = {
       jsonrpc: '2.0',
       id: env.id,
       nonce: env.nonce,
@@ -125,9 +164,10 @@ async function main() {
       capabilityUsed: env.capabilityUsed ?? null,
       tainted: Boolean(env.tainted),
       payloadHash: env.payloadHash,
-    });
+    };
+    if (env.requestNonce !== undefined) materialObj.requestNonce = env.requestNonce;
 
-    const sigValid = await verifyEcdsa(keyRec.publicKeyJwk, material, env.signature);
+    const sigValid = await verifyEcdsa(verificationJwk, canonicalJson(materialObj), env.signature);
     if (!sigValid) {
       envOk = false;
       console.error(`FAIL [SIG]: Invalid ECDSA P-256 signature on ${env.id} (${env.sourcePeer})`);
@@ -135,17 +175,18 @@ async function main() {
       verifiedCount += 1;
     }
   }
-  console.log(`${envOk ? 'PASS' : 'FAIL'} [2/4] ECDSA P-256 Envelopes & Nonces (${verifiedCount}/${(bundle.envelopes || []).length})`);
+  console.log(`${envOk ? 'PASS' : 'FAIL'} [2/5] ECDSA P-256 Envelopes & Nonces (${verifiedCount}/${(bundle.envelopes || []).length})`);
   if (!envOk) allPassed = false;
 
-  // 3. Verify SHA-256 Merkle Audit Chain
+  // 3. Verify Signed SHA-256 Hash Chain + Binary Merkle Root (ALL audit fields hashed!)
   const events = bundle.audit_chain?.events || [];
   let prev = bundle.audit_chain?.genesis_hash || GENESIS_HASH;
   let merkleOk = events.length > 0;
+  const leafHashes = [];
   for (const ev of events) {
     if (ev.prevHash !== prev) {
       merkleOk = false;
-      console.error(`FAIL [MERKLE]: Broken prevHash link at event #${ev.seq}`);
+      console.error(`FAIL [CHAIN]: Broken prevHash link at event #${ev.seq}`);
       break;
     }
     const preimage = canonicalJson({
@@ -158,6 +199,8 @@ async function main() {
       targetPeer: ev.targetPeer,
       summary: ev.summary,
       capability: ev.capability ?? null,
+      latencyMs: ev.latencyMs ?? null,
+      metadata: ev.metadata ?? null,
       envelopeId: ev.envelope?.id ?? null,
       envelopeSig: ev.envelope?.signature ?? null,
       prevHash: ev.prevHash,
@@ -165,21 +208,52 @@ async function main() {
     const hash = await sha256Hex(preimage);
     if (hash !== ev.eventHash) {
       merkleOk = false;
-      console.error(`FAIL [MERKLE]: Tampered event hash at seq #${ev.seq} (${ev.id})`);
+      console.error(`FAIL [CHAIN]: Tampered event hash at seq #${ev.seq} (${ev.id})`);
       break;
     }
     prev = ev.eventHash;
+    leafHashes.push(ev.eventHash);
   }
+  const recomputedRoot = await computeBinaryMerkleRoot(leafHashes);
   if (merkleOk && prev !== bundle.audit_chain?.head_hash) {
     merkleOk = false;
-    console.error('FAIL [MERKLE]: Declared head_hash does not match chain tip');
+    console.error('FAIL [CHAIN]: Declared head_hash does not match chain tip');
   }
-  console.log(`${merkleOk ? 'PASS' : 'FAIL'} [3/4] SHA-256 Merkle Audit Chain (${events.length} events)`);
+  if (merkleOk && bundle.audit_chain?.merkle_root && recomputedRoot !== bundle.audit_chain.merkle_root) {
+    merkleOk = false;
+    console.error('FAIL [MERKLE]: Declared binary merkle_root does not match recomputed root');
+  }
+  console.log(`${merkleOk ? 'PASS' : 'FAIL'} [3/5] SHA-256 Hash Chain & Binary Merkle Root (${events.length} events)`);
   if (!merkleOk) allPassed = false;
 
-  // 4. sly_data Canary Boundary Check
+  // 4. Verify Hub Bundle Signature (if present)
+  let hubSigOk = true;
+  if (bundle.hub_bundle_signature) {
+    const hubJwk =
+      trustedKeys?.[bundle.hub_bundle_signature.signerPeer] ??
+      bundle.public_keys?.[bundle.hub_bundle_signature.signerPeer]?.publicKeyJwk;
+    if (!hubJwk) {
+      hubSigOk = false;
+      console.error('FAIL [HUB_SIG]: Missing Hub public key');
+    } else {
+      const material = canonicalJson({
+        host_did: bundle.host_did,
+        missionId: bundle.mission?.missionId,
+        genesis_hash: bundle.audit_chain?.genesis_hash,
+        head_hash: bundle.audit_chain?.head_hash,
+        merkle_root: bundle.audit_chain?.merkle_root ?? recomputedRoot,
+        envelopes_count: (bundle.envelopes || []).length,
+      });
+      hubSigOk = await verifyEcdsa(hubJwk, material, bundle.hub_bundle_signature.signature);
+      if (!hubSigOk) console.error('FAIL [HUB_SIG]: Hub ES256 bundle signature invalid');
+    }
+  }
+  console.log(`${hubSigOk ? 'PASS' : 'FAIL'} [4/5] Hub ECDSA P-256 Bundle Signature`);
+  if (!hubSigOk) allPassed = false;
+
+  // 5. sly_data Canary Boundary Check
   const canaryLeaked = JSON.stringify(bundle).includes('OAW-CANARY-9F4B-77C1-DO-NOT-LEAK');
-  console.log(`${!canaryLeaked ? 'PASS' : 'FAIL'} [4/4] sly_data Zero-Leak Canary Boundary`);
+  console.log(`${!canaryLeaked ? 'PASS' : 'FAIL'} [5/5] sly_data Zero-Leak Canary Boundary`);
   if (canaryLeaked) allPassed = false;
 
   console.log(`\nVERDICT: ${allPassed ? 'VALID CRYPTOGRAPHIC PROOF' : 'INVALID / TAMPERED PROOF'}\n`);

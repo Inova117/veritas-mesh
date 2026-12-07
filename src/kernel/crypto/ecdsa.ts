@@ -112,6 +112,7 @@ export async function verifyString(publicKeyJwk: JsonWebKey, message: string, si
 export function buildEnvelopeSigningMaterial(envelope: {
   id: string;
   nonce: string;
+  requestNonce?: string;
   method: string;
   timestamp: string;
   expiresAt: string;
@@ -122,7 +123,7 @@ export function buildEnvelopeSigningMaterial(envelope: {
   tainted?: boolean;
   payloadHash: string;
 }): string {
-  return canonicalJson({
+  const base: Record<string, unknown> = {
     jsonrpc: '2.0',
     id: envelope.id,
     nonce: envelope.nonce,
@@ -135,7 +136,11 @@ export function buildEnvelopeSigningMaterial(envelope: {
     capabilityUsed: envelope.capabilityUsed ?? null,
     tainted: Boolean(envelope.tainted),
     payloadHash: envelope.payloadHash,
-  });
+  };
+  if (envelope.requestNonce !== undefined) {
+    base.requestNonce = envelope.requestNonce;
+  }
+  return canonicalJson(base);
 }
 
 export async function createSignedEnvelope<T>(params: {
@@ -143,6 +148,7 @@ export async function createSignedEnvelope<T>(params: {
   method: string;
   targetPeer: string;
   payload: T;
+  requestNonce?: string;
   capabilityUsed?: string;
   tainted?: boolean;
   transport?: PeerExecutionTransport | 'host-kernel' | 'broadcast-channel';
@@ -161,6 +167,7 @@ export async function createSignedEnvelope<T>(params: {
   const signingMaterial = buildEnvelopeSigningMaterial({
     id,
     nonce,
+    requestNonce: params.requestNonce,
     method: params.method,
     timestamp,
     expiresAt,
@@ -178,6 +185,7 @@ export async function createSignedEnvelope<T>(params: {
     jsonrpc: '2.0',
     id,
     nonce,
+    ...(params.requestNonce !== undefined ? { requestNonce: params.requestNonce } : {}),
     method: params.method,
     timestamp,
     expiresAt,

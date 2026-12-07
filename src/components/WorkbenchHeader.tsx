@@ -38,6 +38,15 @@ export const WorkbenchHeader: React.FC<WorkbenchHeaderProps> = ({
 }) => {
   const activeProviderPreset = PROVIDER_PRESETS[snapshot.byok.provider];
   const idbTooltip = `Persistent ${snapshot.vaultStorageMode === 'indexeddb' ? 'IndexedDB' : 'Memory'} ECDSA P-256 CryptoKey (extractable: ${String(snapshot.hostKeyExtractable)}) · JWK Thumbprint: ${snapshot.hostThumbprint}${snapshot.restoredFromVault ? ' · Restored across reload' : ''}`;
+  const iframePeers = snapshot.peers.filter((p) => p.transport === 'iframe-sandbox').length;
+  const workerPeers = snapshot.peers.filter((p) => p.transport === 'web-worker').length;
+  const degradedPeers = snapshot.peers.filter((p) => p.degradedFallback || p.transport === 'degraded-in-process').length;
+  const transportSummary =
+    iframePeers > 0
+      ? `${iframePeers} Cross-Origin Iframes`
+      : degradedPeers > 0
+        ? `${degradedPeers} DEGRADED`
+        : `${workerPeers || snapshot.realWebWorkersCount} Workers`;
 
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-[#E4E4E7]">
@@ -65,7 +74,7 @@ export const WorkbenchHeader: React.FC<WorkbenchHeaderProps> = ({
                 }`}
               />
               {snapshot.initialized
-                ? `READY · ${snapshot.realWebWorkersCount || snapshot.peers.length + 1} Workers (${snapshot.bootDurationMs}ms)`
+                ? `READY · ${transportSummary} (${snapshot.bootDurationMs}ms)`
                 : 'Initializing…'}
             </span>
             {snapshot.initialized && (

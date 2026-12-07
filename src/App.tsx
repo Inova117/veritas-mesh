@@ -38,6 +38,7 @@ export function App() {
   const [lastReport, setLastReport] = useState<MissionReport | null>(null);
 
   const handleExportLatest = useCallback(() => meshRuntime.exportProofBundle(), []);
+  const getTrustedPublicKeys = useCallback(() => meshRuntime.getPinnedPublicKeys(), []);
 
   useEffect(() => {
     meshRuntime.restoreSessionByok();
@@ -234,6 +235,7 @@ export function App() {
               <ProofVerifierPanel
                 hasMission={Boolean(snapshot.lastMissionReport)}
                 onExportLatest={handleExportLatest}
+                getTrustedPublicKeys={getTrustedPublicKeys}
               />
             </div>
           )}

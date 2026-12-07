@@ -27,10 +27,10 @@ export const MissionCommandBar: React.FC<MissionCommandBarProps> = ({
         <div className="flex items-center gap-2">
           <Terminal className="w-3.5 h-3.5 text-[#52525B]" />
           <h2 className="text-xs font-semibold tracking-tight text-[#09090B]">
-            Federated Agent Command
+            Zero-PHI Federated Agent Command
           </h2>
           <span className="text-[11px] text-[#71717A] hidden sm:inline">
-            — Executes cross-site DAG in isolated Zero-DOM Workers with local <code className="font-mono text-[#09090B]">sly_data</code> PHI isolation
+            — Patient PHI stays inside local <code className="font-mono text-[#09090B]">sly_data</code>; untrusted cross-origin peers run in opaque sandboxes with ECDSA P-256 proofs
           </span>
         </div>
         <span className="text-[11px] font-mono text-[#71717A]">

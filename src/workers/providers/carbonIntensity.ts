@@ -150,23 +150,47 @@ export function auditSpdxAndResidency(params: {
   workload: string;
   license?: string;
 }) {
-  const spdxId = params.license && SPDX_LICENSES[params.license] ? params.license : 'Apache-2.0';
-  const info = SPDX_LICENSES[spdxId];
-  const isEuStrict = /eu|gdpr|eea/i.test(params.jurisdiction) || params.jurisdiction.includes('$sly:');
-  const compliant = info.osiApproved && info.commercialSafe;
+  const rawLicense = (params.license ?? '').trim();
+  const knownInfo = rawLicense ? SPDX_LICENSES[rawLicense] : undefined;
+  const hasUnresolvedSlyHandle = params.jurisdiction.includes('$sly:');
+  const isEuStrict = !hasUnresolvedSlyHandle && /\b(eu|gdpr|eea)\b/i.test(params.jurisdiction);
 
+  if (!knownInfo) {
+    return {
+      spdx_license: rawLicense || 'UNSPECIFIED',
+      osi_approved: false,
+      copyleft_tier: 'unknown',
+      eu_ai_act_open_weight_eligible: false,
+      jurisdiction_token: params.jurisdiction,
+      workload: params.workload,
+      gdpr_art28_ready: isEuStrict,
+      data_residency: isEuStrict
+        ? 'EEA-Sovereign (Zero Third-Country Transfer)'
+        : hasUnresolvedSlyHandle
+          ? 'Unverified (Jurisdiction Withheld via sly_data)'
+          : 'Unverified / Multi-Region',
+      verdict: 'UNVERIFIED_LICENSE',
+      audit_summary: `License "${rawLicense || 'UNSPECIFIED'}" is not in the verified SPDX catalog; refusing to assume OSI compliance.`,
+    };
+  }
+
+  const compliant = knownInfo.osiApproved && knownInfo.commercialSafe;
   return {
-    spdx_license: spdxId,
-    osi_approved: info.osiApproved,
-    copyleft_tier: info.copyleft,
-    eu_ai_act_open_weight_eligible: info.euAiActOpenWeight,
+    spdx_license: rawLicense,
+    osi_approved: knownInfo.osiApproved,
+    copyleft_tier: knownInfo.copyleft,
+    eu_ai_act_open_weight_eligible: knownInfo.euAiActOpenWeight,
     jurisdiction_token: params.jurisdiction,
     workload: params.workload,
     gdpr_art28_ready: isEuStrict,
-    data_residency: isEuStrict ? 'EEA-Sovereign (Zero Third-Country Transfer)' : 'Multi-Region Standard',
+    data_residency: isEuStrict
+      ? 'EEA-Sovereign (Zero Third-Country Transfer)'
+      : hasUnresolvedSlyHandle
+        ? 'Unverified (Jurisdiction Withheld via sly_data)'
+        : 'Multi-Region Standard',
     verdict: compliant ? 'COMPLIANT' : 'REVIEW_REQUIRED',
     audit_summary: compliant
-      ? `SPDX "${spdxId}" verified OSI-approved (${info.copyleft} copyleft); zero vendor lock-in for ${params.workload}.`
-      : `License "${spdxId}" is non-OSI or restricted; manual legal review required before deployment.`,
+      ? `SPDX "${rawLicense}" verified OSI-approved (${knownInfo.copyleft} copyleft); zero vendor lock-in for ${params.workload}.`
+      : `License "${rawLicense}" is non-OSI or restricted; manual legal review required before deployment.`,
   };
 }

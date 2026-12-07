@@ -73,8 +73,7 @@ export async function invokePeerToolCore(
     };
   }
 
-  const { scrubbed, redactedKeys } = ctx.slyVault.scrubOutboundText(JSON.stringify(params.args));
-  const safeArgs = JSON.parse(scrubbed) as Record<string, unknown>;
+  const { safeArgs, redactedKeys } = ctx.slyVault.scrubOutboundArgs(params.args);
   if (redactedKeys.length > 0) {
     await ctx.auditChain.append({
       category: 'SLY_DATA_GUARD',
@@ -212,7 +211,29 @@ export async function invokePeerToolCore(
   });
 
   if (!workerRes.ok || !workerRes.envelope) {
-    throw new Error(workerRes.error ?? `Sandbox execution failed on ${params.peerId}`);
+    const errMsg = workerRes.error ?? `Sandbox execution failed on ${params.peerId}`;
+    await ctx.auditChain.append({
+      category: 'RPC_RESULT',
+      severity: 'critical',
+      sourcePeer: params.peerId,
+      targetPeer: ctx.hostId,
+      capability: params.capability,
+      latencyMs: workerRes.latencyMs ?? Math.round(performance.now() - started),
+      summary: `Peer execution error on ${peer.name} (${params.toolName}): ${errMsg}`,
+    });
+    ctx.emit();
+    return {
+      step: {
+        stepId: params.stepId,
+        peerId: params.peerId,
+        toolName: params.toolName,
+        status: 'error',
+        latencyMs: workerRes.latencyMs ?? Math.round(performance.now() - started),
+        tainted: true,
+        transport: transport.transport,
+        summary: errMsg,
+      },
+    };
   }
 
   const sigCheck = await verifySignedEnvelope(workerRes.envelope, peer.publicKeyJwk);

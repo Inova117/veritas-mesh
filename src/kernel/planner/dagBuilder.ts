@@ -100,13 +100,16 @@ export function buildDeterministicDagPlan(
   const region = overrides?.region ?? entities.region ?? 'EU-Nordic-Hydro';
   const carbonCapKg = overrides?.carbonCapKg ?? entities.carbonCapKg ?? 120;
 
-  const hasClinicalIntent = Boolean(clinicalCondition) || Boolean(overrides?.drugName);
-  const hasTravelIntent =
-    Boolean(origin && destination) ||
-    /\b(co2|carbon|emissions|rail|train|flight|route|transit)\b/i.test(goal);
-  const hasComputeIntent =
+  const hasClinicalIntent = Boolean(clinicalCondition) || Boolean(drugName);
+  const hasTravelIntent = Boolean(origin && destination);
+  const hasGpuComputeIntent =
     Boolean(gpuHours) ||
-    /\b(gpu|compute|cloud|cluster|gdpr|spdx|license|h100|a100|mi300x)\b/i.test(goal);
+    Boolean(entities.gpuSku) ||
+    /\b(gpu|h100|a100|l40s|mi300x|compute\s+cluster|cloud\s+compute|cloud\s+gpu)\b/i.test(goal);
+  const hasPolicyAuditIntent =
+    Boolean(entities.license) ||
+    /\b(spdx|open[- ]source\s+license|software\s+license|gdpr|eu\s+ai\s+act|data\s+residency)\b/i.test(goal);
+  const hasComputeIntent = hasGpuComputeIntent || hasPolicyAuditIntent;
 
   const externalToolMatches = findMatchingExternalTools(goal, peers);
   const peerMap = new Map(peers.map((p) => [p.peerId, p]));
@@ -163,28 +166,28 @@ export function buildDeterministicDagPlan(
 
   if (hasClinicalIntent && peerMap.has('clinical-trials')) {
     const dep = steps.some((s) => s.stepId === 'verify_clinical-trials') ? ['verify_clinical-trials'] : [];
-    const cond = clinicalCondition ?? 'non-small cell lung cancer';
-    const drug = drugName ?? 'osimertinib';
-    steps.push(
-      {
+    if (clinicalCondition) {
+      steps.push({
         stepId: 'search_clinical_trials',
         peerId: 'clinical-trials',
         toolName: 'clinical.search_trials',
         capability: 'clinical:search_trials',
-        args: { condition: cond, page_size: 5 },
+        args: { condition: clinicalCondition, page_size: 5 },
         dependsOn: dep,
-        rationale: `Query live ClinicalTrials.gov API v2 for recruiting "${cond}" studies (zero PHI).`,
-      },
-      {
+        rationale: `Query live ClinicalTrials.gov API v2 for recruiting "${clinicalCondition}" studies (zero PHI).`,
+      });
+    }
+    if (drugName) {
+      steps.push({
         stepId: 'check_fda_safety',
         peerId: 'clinical-trials',
         toolName: 'clinical.check_drug_safety',
         capability: 'clinical:check_drug_safety',
-        args: { drug_name: drug },
+        args: { drug_name: drugName },
         dependsOn: dep,
-        rationale: `Fetch live OpenFDA drug labeling safety warnings for "${drug}".`,
-      },
-    );
+        rationale: `Fetch live OpenFDA drug labeling safety warnings for "${drugName}".`,
+      });
+    }
   }
 
   const climateDep = steps.some((s) => s.stepId === 'verify_climate-compute') ? ['verify_climate-compute'] : [];
@@ -200,27 +203,35 @@ export function buildDeterministicDagPlan(
     });
   }
 
-  if (hasComputeIntent && peerMap.has('climate-compute')) {
-    steps.push(
-      {
-        stepId: 'quote_gpu',
-        peerId: 'climate-compute',
-        toolName: 'compute.quote_gpu',
-        capability: 'compute:quote_gpu',
-        args: { gpu_hours: gpuHours ?? 120, region, sku: entities.gpuSku ?? 'H100-80GB' },
-        dependsOn: climateDep,
-        rationale: `Optimize ${gpuHours ?? 120}h ${entities.gpuSku ?? 'H100-80GB'} across sovereign regions.`,
-      },
-      {
-        stepId: 'audit_policy',
-        peerId: 'climate-compute',
-        toolName: 'compute.audit_policy',
-        capability: 'compute:audit_policy',
-        args: { jurisdiction: '$sly:org_jurisdiction', workload: goal.slice(0, 80), license: entities.license ?? 'Apache-2.0' },
-        dependsOn: climateDep,
-        rationale: `Audit SPDX license (${entities.license ?? 'Apache-2.0'}) and EEA residency compliance.`,
-      },
-    );
+  if (hasGpuComputeIntent && peerMap.has('climate-compute')) {
+    const effectiveHours = gpuHours ?? 120;
+    const effectiveSku = entities.gpuSku ?? 'H100-80GB';
+    steps.push({
+      stepId: 'quote_gpu',
+      peerId: 'climate-compute',
+      toolName: 'compute.quote_gpu',
+      capability: 'compute:quote_gpu',
+      args: { gpu_hours: effectiveHours, region, sku: effectiveSku },
+      dependsOn: climateDep,
+      rationale: `Optimize ${effectiveHours}h ${effectiveSku} across sovereign regions.`,
+    });
+  }
+
+  if (hasPolicyAuditIntent && peerMap.has('climate-compute')) {
+    const policyArgs: Record<string, unknown> = {
+      jurisdiction: /\b(eu|gdpr|eea)\b/i.test(goal) ? 'EU-GDPR' : 'UNSPECIFIED',
+      workload: goal.slice(0, 80),
+    };
+    if (entities.license) policyArgs.license = entities.license;
+    steps.push({
+      stepId: 'audit_policy',
+      peerId: 'climate-compute',
+      toolName: 'compute.audit_policy',
+      capability: 'compute:audit_policy',
+      args: policyArgs,
+      dependsOn: climateDep,
+      rationale: `Audit SPDX license (${entities.license ?? 'unspecified'}) and residency compliance.`,
+    });
   }
 
   if ((hasTravelIntent || hasComputeIntent) && peerMap.has('climate-compute') && steps.some((s) => s.stepId === 'estimate_route' || s.stepId === 'quote_gpu')) {

@@ -67,7 +67,12 @@ export interface LocalClinicalMatchResult {
     title: string;
     phases: string[];
     sponsor: string;
-    eligibilityVerdict: 'HIGH_MATCH' | 'ELIGIBLE_CANDIDATE' | 'CONTRAINDICATED_ALLERGY' | 'AGE_INELIGIBLE';
+    eligibilityVerdict:
+      | 'HIGH_MATCH'
+      | 'ELIGIBLE_CANDIDATE'
+      | 'CONTRAINDICATED_ALLERGY'
+      | 'AGE_INELIGIBLE'
+      | 'INSUFFICIENT_DATA';
     allergyConflictDetected: boolean;
     biomarkerSignalMatched: boolean;
     locations: string[];
@@ -160,8 +165,9 @@ export class SlyDataVault {
           return re.test(inclusionText);
         });
 
+      const hasStructuredCriteria = rawCriteria.trim().length >= 20;
       let eligibilityVerdict: LocalClinicalMatchResult['matchedTrials'][number]['eligibilityVerdict'] =
-        'ELIGIBLE_CANDIDATE';
+        hasStructuredCriteria ? 'ELIGIBLE_CANDIDATE' : 'INSUFFICIENT_DATA';
       if (!ageOk || biomarkerExcluded) eligibilityVerdict = 'AGE_INELIGIBLE';
       else if (allergyConflict) eligibilityVerdict = 'CONTRAINDICATED_ALLERGY';
       else if (biomarkerHit) eligibilityVerdict = 'HIGH_MATCH';
@@ -213,9 +219,27 @@ export class SlyDataVault {
     };
   }
 
+  private buildTokenRegex(token: string): RegExp {
+    // Split on punctuation/operators/whitespace so "EGFR-L858R" also matches "EGFR L858R"
+    // and "PD-L1>=50%" matches "PD-L1 50%" or "PD-L1 >= 50%", while whole-token boundaries
+    // ensure "1800" NEVER corrupts "21800".
+    const parts = token
+      .trim()
+      .split(/[\s\-_>=<:%/]+/)
+      .filter(Boolean)
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (parts.length === 0) return /(?!)/;
+    const body = parts.join('[\\s\\-_>=<:%/]+');
+    const startsWord = /^[A-Za-z0-9]/.test(token.trim());
+    const endsWord = /[A-Za-z0-9]$/.test(token.trim());
+    const prefix = startsWord ? '(?<![A-Za-z0-9])' : '';
+    const suffix = endsWord ? '(?![A-Za-z0-9])' : '';
+    return new RegExp(`${prefix}${body}${suffix}`, 'gi');
+  }
+
   /**
-   * Scrubs ALL sly_data secrets regardless of length (including short values like `patient_age = "58"`
-   * and individual comma-separated biomarker/allergy tokens) before crossing any peer or LLM boundary.
+   * Scrubs ALL sly_data secrets with whole-token boundaries and punctuation normalization
+   * (catches "EGFR L858R", "PD-L1 50%", and short values like "58", without mangling "21800").
    */
   scrubOutboundText(text: string): { scrubbed: string; redactedKeys: string[] } {
     let scrubbed = text;
@@ -225,30 +249,65 @@ export class SlyDataVault {
       const val = entry.value.trim();
       if (!val) continue;
 
-      const escapedFull = val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const fullPattern =
-        val.length < 4 ? new RegExp(`\\b${escapedFull}\\b`, 'gi') : new RegExp(escapedFull, 'gi');
-      if (fullPattern.test(scrubbed)) {
-        fullPattern.lastIndex = 0;
-        scrubbed = scrubbed.replace(fullPattern, `[REDACTED:${entry.handle}]`);
-        redactedSet.add(entry.key);
-      }
+      const candidates = val.includes(',')
+        ? [val, ...val.split(',').map((s) => s.trim()).filter((s) => s.length >= 2)]
+        : [val];
 
-      // Also scrub individual comma-separated sub-tokens (e.g., "EGFR-L858R", "Carboplatin", "Sulfa")
-      if (val.includes(',')) {
-        for (const sub of val.split(',').map((s) => s.trim()).filter((s) => s.length >= 2)) {
-          const escSub = sub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const subPattern =
-            sub.length < 4 ? new RegExp(`\\b${escSub}\\b`, 'gi') : new RegExp(escSub, 'gi');
-          if (subPattern.test(scrubbed)) {
-            subPattern.lastIndex = 0;
-            scrubbed = scrubbed.replace(subPattern, `[REDACTED:${entry.handle}]`);
-            redactedSet.add(entry.key);
-          }
+      for (const candidate of candidates) {
+        const pattern = this.buildTokenRegex(candidate);
+        if (pattern.test(scrubbed)) {
+          pattern.lastIndex = 0;
+          scrubbed = scrubbed.replace(pattern, `[REDACTED:${entry.handle}]`);
+          redactedSet.add(entry.key);
         }
       }
     }
 
     return { scrubbed, redactedKeys: Array.from(redactedSet) };
+  }
+
+  /**
+   * Structurally walks outbound RPC argument objects/arrays (never mutating JSON syntax!).
+   * Scrubs string values using `scrubOutboundText` and numeric values ONLY when paired with
+   * sensitive field names (so `{"gpu_hours": 58}` stays a valid number, never crashing JSON.parse).
+   */
+  scrubOutboundArgs(args: Record<string, unknown>): {
+    safeArgs: Record<string, unknown>;
+    redactedKeys: string[];
+  } {
+    const redactedSet = new Set<string>();
+    const sensitiveNumericKeyRe = /(age|budget|salary|ssn|dob|patient|max_usd|cap_usd)/i;
+
+    const walk = (value: unknown, keyHint?: string): unknown => {
+      if (typeof value === 'string') {
+        const res = this.scrubOutboundText(value);
+        for (const k of res.redactedKeys) redactedSet.add(k);
+        return res.scrubbed;
+      }
+      if (typeof value === 'number' && keyHint && sensitiveNumericKeyRe.test(keyHint)) {
+        const strVal = String(value);
+        for (const entry of this.entries.values()) {
+          if (entry.value.trim() === strVal) {
+            redactedSet.add(entry.key);
+            return `[REDACTED:${entry.handle}]`;
+          }
+        }
+        return value;
+      }
+      if (Array.isArray(value)) {
+        return value.map((item) => walk(item, keyHint));
+      }
+      if (typeof value === 'object' && value !== null) {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          out[k] = walk(v, k);
+        }
+        return out;
+      }
+      return value;
+    };
+
+    const safeArgs = walk(args) as Record<string, unknown>;
+    return { safeArgs, redactedKeys: Array.from(redactedSet) };
   }
 }

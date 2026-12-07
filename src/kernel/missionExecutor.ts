@@ -20,17 +20,28 @@ export interface RunMissionInput {
   simulateAttack?: boolean;
 }
 
-function findAlternatePeerForTool(
+function findAlternatePeerForStep(
   ctx: MissionExecutorContext,
   deniedPeerId: string,
-  toolName: string,
+  planned: PlannedStep,
 ): { peerId: string; toolName: string; capability: string } | null {
+  const argKeys = new Set(Object.keys(planned.args ?? {}));
   for (const peer of ctx.peers.values()) {
-    if (peer.peerId === deniedPeerId) continue;
+    if (peer.peerId === deniedPeerId || peer.status === 'quarantined') continue;
     for (const agent of peer.manifest.agents) {
-      const match = (agent.tools ?? []).find((t) => t.name === toolName);
-      if (match) {
-        return { peerId: peer.peerId, toolName: match.name, capability: match.required_capability };
+      for (const tool of agent.tools ?? []) {
+        const sameTool = tool.name === planned.toolName;
+        const sameCapability = tool.required_capability === planned.capability;
+        const requiredKeys = Array.isArray(tool.input_schema?.required)
+          ? (tool.input_schema.required as string[])
+          : [];
+        const schemaCompatible =
+          requiredKeys.length > 0 &&
+          requiredKeys.every((k) => argKeys.has(k)) &&
+          tool.required_capability.split(':')[0] === planned.capability.split(':')[0];
+        if (sameTool || sameCapability || schemaCompatible) {
+          return { peerId: peer.peerId, toolName: tool.name, capability: tool.required_capability };
+        }
       }
     }
   }
@@ -142,24 +153,28 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
     executionWaves.push(wave.map((s) => s.stepId));
     for (const s of wave) remaining.delete(s.stepId);
 
-    const waveResults = await Promise.all(
+    const settledWave = await Promise.allSettled(
       wave.map(async (planned) => {
-        // If any upstream dependency was denied or skipped, skip cleanly
         const blockedDep = planned.dependsOn.find((depId) => {
-          const depRes = resultsByStepId.get(depId);
-          return depRes && (depRes.status === 'blocked_capability' || depRes.status === 'skipped_dependency');
+          const d = resultsByStepId.get(depId);
+          if (!d) return false;
+          if (d.status === 'blocked_capability' || d.status === 'skipped_dependency' || d.status === 'error' || d.status === 'quarantined_injection') return true;
+          return (
+            d.toolName === 'nanda.resolve_agent_facts' &&
+            (d.status === 'upstream_unavailable' || d.data?.revocation_status === 'revoked' || Number(d.data?.trust_score ?? 1) <= 0)
+          );
         });
         if (blockedDep) {
-          const skipped: MissionStepResult = {
-            stepId: planned.stepId,
-            peerId: planned.peerId,
-            toolName: planned.toolName,
-            status: 'skipped_dependency',
-            latencyMs: 0,
-            tainted: false,
-            summary: `Skipped because upstream step "${blockedDep}" was denied by human policy.`,
+          const depStatus = resultsByStepId.get(blockedDep)?.status ?? 'failed';
+          return {
+            planned,
+            step: {
+              stepId: planned.stepId, peerId: planned.peerId, toolName: planned.toolName,
+              status: 'skipped_dependency' as const, latencyMs: 0, tainted: false,
+              summary: `Skipped because upstream step "${blockedDep}" failed security/trust gating (${depStatus}).`,
+            },
+            envelope: undefined,
           };
-          return { planned, step: skipped, envelope: undefined };
         }
 
         const effectiveArgs: Record<string, unknown> = { ...planned.args };
@@ -188,40 +203,46 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
         // Real Deny & Replan: if human denied capability, try an alternate mounted peer before aborting branch
         if (result.step.status === 'blocked_capability') {
           anyDenied = true;
-          const alt = findAlternatePeerForTool(ctx, planned.peerId, planned.toolName);
+          const alt = findAlternatePeerForStep(ctx, planned.peerId, planned);
           if (alt) {
             await ctx.auditChain.append({
               category: 'PLANNER',
               severity: 'info',
               sourcePeer: 'veritas_orchestrator',
               targetPeer: alt.peerId,
-              summary: `Replanned step "${planned.stepId}" from denied peer "${planned.peerId}" to alternate peer "${alt.peerId}".`,
+              summary: `Replanned step "${planned.stepId}" from denied peer "${planned.peerId}" to alternate peer "${alt.peerId}" (${alt.toolName}).`,
             });
             result = await invokePeerToolCore(ctx, {
-              stepId: planned.stepId,
-              peerId: alt.peerId,
-              toolName: alt.toolName,
-              capability: alt.capability,
-              args: effectiveArgs,
-              simulateAttack: false,
+              stepId: planned.stepId, peerId: alt.peerId, toolName: alt.toolName,
+              capability: alt.capability, args: effectiveArgs, simulateAttack: false,
             });
           }
         }
-
         return { planned, ...result };
       }),
     );
 
-    for (const item of waveResults) {
+    settledWave.forEach((settled, idx) => {
+      const fallbackPlanned = wave[idx];
+      const item =
+        settled.status === 'fulfilled'
+          ? settled.value
+          : {
+              planned: fallbackPlanned,
+              step: {
+                stepId: fallbackPlanned.stepId, peerId: fallbackPlanned.peerId, toolName: fallbackPlanned.toolName,
+                status: 'error' as const, latencyMs: 0, tainted: true,
+                summary: settled.reason instanceof Error ? settled.reason.message : String(settled.reason),
+              },
+              envelope: undefined,
+            };
       steps.push(item.step);
       resultsByStepId.set(item.planned.stepId, item.step);
       resultsByTool.set(item.step.toolName, item.step);
       if (item.envelope?.verified) verifiedSignaturesCount += 1;
-      if (item.step.securityScan && !item.step.securityScan.safe) {
-        blockedThreatsCount += item.step.securityScan.findings.length;
-      }
+      if (item.step.securityScan && !item.step.securityScan.safe) blockedThreatsCount += item.step.securityScan.findings.length;
       if (item.step.dataSource?.includes('live')) liveApiCallsCount += 1;
-    }
+    });
   }
 
   const clinicalStep = resultsByTool.get('clinical.search_trials');

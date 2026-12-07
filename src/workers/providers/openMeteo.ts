@@ -89,42 +89,11 @@ export async function geocodeCityLive(cityQuery: string): Promise<GeoLocation> {
       return loc;
     }
   } catch {
-    // Offline fallback anchors below
-  }
-
-  const offlineAnchors: Record<string, [number, number, string, string]> = {
-    paris: [48.8566, 2.3522, 'France', 'FR'],
-    lisbon: [38.7223, -9.1393, 'Portugal', 'PT'],
-    london: [51.5074, -0.1278, 'United Kingdom', 'GB'],
-    davos: [46.8027, 9.836, 'Switzerland', 'CH'],
-    zurich: [47.3769, 8.5417, 'Switzerland', 'CH'],
-    madrid: [40.4168, -3.7038, 'Spain', 'ES'],
-    berlin: [52.52, 13.405, 'Germany', 'DE'],
-    tokyo: [35.6762, 139.6503, 'Japan', 'JP'],
-    kyoto: [35.0116, 135.7681, 'Japan', 'JP'],
-    boston: [42.3601, -71.0589, 'United States', 'US'],
-    'new york': [40.7128, -74.006, 'United States', 'US'],
-    austin: [30.2672, -97.7431, 'United States', 'US'],
-    'san francisco': [37.7749, -122.4194, 'United States', 'US'],
-    'sao paulo': [-23.5505, -46.6333, 'Brazil', 'BR'],
-    'buenos aires': [-34.6037, -58.3816, 'Argentina', 'AR'],
-  };
-
-  const anchor = offlineAnchors[cacheKey];
-  if (anchor) {
-    return {
-      name: normalized,
-      country: anchor[2],
-      countryCode: anchor[3],
-      latitude: anchor[0],
-      longitude: anchor[1],
-      source: 'geodesic-fallback',
-      sourceUrl: openMeteoUrl,
-    };
+    // Both live geocoders failed — never fabricate coordinates
   }
 
   throw new Error(
-    `Could not geocode city "${normalized}" via Open-Meteo or Nominatim (offline or unknown location).`,
+    `upstream_unavailable: Could not geocode city "${normalized}" via live Open-Meteo or Nominatim.`,
   );
 }
 

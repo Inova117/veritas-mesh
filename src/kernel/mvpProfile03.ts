@@ -43,7 +43,20 @@ export function validateWWAWMvpProfile03Manifest(raw: unknown): MvpProfile03Vali
     };
   }
 
-  const profile = typeof raw.profile === 'string' ? raw.profile : 'wwaw-mvp-0.3';
+  const rawProfile = typeof raw.profile === 'string' ? raw.profile.trim() : '';
+  const profileOk = rawProfile === 'wwaw-mvp-0.3';
+  const profile = rawProfile || 'missing';
+  if (!profileOk) {
+    errors.push(`Manifest must declare exact profile="wwaw-mvp-0.3" (found "${profile}").`);
+  }
+  checks.push({
+    id: 'profile_version',
+    requirement: 'Exact Profile Declaration: profile MUST equal "wwaw-mvp-0.3"',
+    passed: profileOk,
+    details: profileOk
+      ? 'Exact profile="wwaw-mvp-0.3" declared.'
+      : `Invalid or missing profile field ("${profile}"); expected exact "wwaw-mvp-0.3".`,
+  });
 
   // 1. Networks index with front agent & resolved HOCON/JSON artifact
   const networks = Array.isArray(raw.networks) ? raw.networks : [];

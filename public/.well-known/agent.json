@@ -1,0 +1,28 @@
+{
+  "name": "Veritas Mesh — Open Agentic Web Kernel",
+  "description": "Cryptographic browser-native agent runtime coordinating Zero-PHI Clinical Trial Matching (ClinicalTrials.gov API v2 + OpenFDA) with non-extractable ES256 keys, cross-origin sandboxed iframes, and signed SHA-256 audit chains.",
+  "url": "https://veritas-mesh.openagenticweb.org",
+  "version": "1.0.0",
+  "protocolVersion": "0.2.5",
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "stateTransitionHistory": true
+  },
+  "defaultInputModes": ["text/plain", "application/json"],
+  "defaultOutputModes": ["text/markdown", "application/json"],
+  "skills": [
+    {
+      "id": "clinical-trial-zero-phi",
+      "name": "Zero-PHI Clinical Trial & FDA Safety Matching",
+      "description": "Search live recruiting ClinicalTrials.gov v2 studies and OpenFDA drug safety labels while matching private patient biomarkers and allergies strictly locally in-browser.",
+      "tags": ["clinical-trials", "openfda", "zero-phi", "sly-data"]
+    },
+    {
+      "id": "wwaw-conformance-audit",
+      "name": "WWAW MVP Profile 0.3 Live Conformance Validator",
+      "description": "Audit external Open Agentic Web origins for exact wwaw-mvp-0.3 manifest compliance, CORS/CORP headers, did:web pinning, and sandboxed iframe ECDSA P-256 handshakes.",
+      "tags": ["wwaw-mvp-0.3", "conformance", "did-web", "mcp"]
+    }
+  ]
+}

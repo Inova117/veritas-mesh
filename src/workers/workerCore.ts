@@ -24,6 +24,7 @@ export interface WorkerInitRequest {
 export interface WorkerInvokeRequest {
   type: 'INVOKE';
   requestId: string;
+  requestNonce?: string;
   toolName: string;
   capability: string;
   args: Record<string, unknown>;
@@ -67,6 +68,11 @@ export class IsolatedPeerWorkerRuntime {
   private workerId = `wrk_${Math.random().toString(36).slice(2, 8)}`;
   private manifest: AgentNetworkManifest | null = null;
   private identity: NodeCryptoIdentity | null = null;
+  private readonly degradedInProcess: boolean;
+
+  constructor(options?: { degradedInProcess?: boolean }) {
+    this.degradedInProcess = Boolean(options?.degradedInProcess);
+  }
 
   async handleMessage(msg: WorkerRequest): Promise<WorkerResponse> {
     const started = performance.now();
@@ -103,27 +109,44 @@ export class IsolatedPeerWorkerRuntime {
 
       if (msg.type === 'SECURITY_PROBE') {
         if (!this.identity) throw new Error('Worker not initialized.');
-        const payload: Record<string, unknown> = {
-          peerId: this.peerId,
-          sandboxId: this.workerId,
-          remoteHref: typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://in-process',
-          iframeOrigin: 'worker-no-dom',
-          isSecureContext: true,
-          allBlocked: true,
-          attempts: [
-            { vector: 'window.parent.document', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
-            { vector: 'window.top.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
-            { vector: 'document.cookie', blocked: true, errorName: 'ReferenceError', errorMessage: 'document is not defined in Zero-DOM Web Worker' },
-            { vector: 'window.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'localStorage is unavailable in Zero-DOM Web Worker' },
-          ],
-        };
+        const isIsolatedWorkerRealm =
+          !this.degradedInProcess && typeof window === 'undefined' && typeof document === 'undefined';
+        const payload: Record<string, unknown> = isIsolatedWorkerRealm
+          ? {
+              peerId: this.peerId,
+              sandboxId: this.workerId,
+              remoteHref: typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://isolated',
+              iframeOrigin: 'worker-no-dom',
+              isSecureContext: true,
+              allBlocked: true,
+              attempts: [
+                { vector: 'window.parent.document', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
+                { vector: 'window.top.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
+                { vector: 'document.cookie', blocked: true, errorName: 'ReferenceError', errorMessage: 'document is not defined in Zero-DOM Web Worker' },
+                { vector: 'window.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'localStorage is unavailable in Zero-DOM Web Worker' },
+              ],
+            }
+          : {
+              peerId: this.peerId,
+              sandboxId: this.workerId,
+              remoteHref: 'in-process://degraded-fallback',
+              iframeOrigin: 'degraded-in-process-no-isolation',
+              isSecureContext: Boolean(typeof globalThis.crypto?.subtle !== 'undefined'),
+              allBlocked: false,
+              attempts: [
+                { vector: 'window.parent.document', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
+                { vector: 'window.top.localStorage', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
+                { vector: 'document.cookie', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
+                { vector: 'window.localStorage', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
+              ],
+            };
         const envelope = await createSignedEnvelope({
           identity: this.identity,
           method: 'oaw.security_probe',
           targetPeer: msg.callerPeer,
           capabilityUsed: 'security:probe',
           tainted: true,
-          transport: 'web-worker',
+          transport: isIsolatedWorkerRealm ? 'web-worker' : 'degraded-in-process',
           payload,
         });
         return {
@@ -147,10 +170,18 @@ export class IsolatedPeerWorkerRuntime {
           identity: this.identity,
           method: msg.toolName,
           targetPeer: msg.callerPeer,
+          requestNonce: msg.requestNonce,
           capabilityUsed: msg.capability,
           tainted: this.peerId !== 'veritas-mesh.hub',
           transport: msg.transport ?? 'web-worker',
-          payload: resultPayload,
+          payload: {
+            ...resultPayload,
+            _binding: {
+              requestNonce: msg.requestNonce ?? null,
+              method: msg.toolName,
+              targetPeerId: this.peerId,
+            },
+          },
         });
 
         return {
@@ -229,26 +260,21 @@ export class IsolatedPeerWorkerRuntime {
           : 'mozilla.org';
 
       const doh = await resolveDomainOverDoh(didDomain);
+      const didWebPinned = Boolean(args.did_web_pinned);
+      const isIsolatedWorkerRealm =
+        !this.degradedInProcess && typeof window === 'undefined' && typeof document === 'undefined';
 
-      // Algorithmic, verifiable trust scoring (ZERO hardcoded lookup tables)
+      // Verifiable cryptographic/DNS trust basis ONLY (zero self-declared score inflation)
       const breakdown = {
-        cryptographic_jwk_es256: hasJwk ? 0.25 : 0.0,
-        oaw_schema_strict: schemaValid ? 0.2 : 0.0,
-        security_posture_default_deny_taint: (defaultDeny ? 0.1 : 0) + (taintTracking ? 0.1 : 0),
-        dns_over_https_did_web:
-          doh.source === 'cloudflare-doh-live'
-            ? doh.dnssecValidated
-              ? 0.2
-              : doh.hasRecords
-                ? 0.16
-                : 0.12
-            : 0.08,
-        zero_dom_worker_isolation: zeroDomSandbox ? 0.15 : 0.05,
+        did_web_key_pinned: didWebPinned ? 0.5 : 0.0,
+        live_doh_reachable: doh.source === 'cloudflare-doh-live' && doh.hasRecords ? 0.25 : 0.0,
+        dnssec_ad_validated: doh.source === 'cloudflare-doh-live' && doh.dnssecValidated ? 0.15 : 0.0,
+        zero_dom_sandbox_verified: zeroDomSandbox && isIsolatedWorkerRealm ? 0.1 : 0.0,
       };
 
       const trustScore = Number(
         Math.min(
-          0.99,
+          1.0,
           Object.values(breakdown).reduce((sum, v) => sum + v, 0),
         ).toFixed(2),
       );
@@ -258,7 +284,9 @@ export class IsolatedPeerWorkerRuntime {
         did: targetDid,
         revocation_status: 'active',
         trust_score: trustScore,
+        trust_basis: didWebPinned ? 'verifiable-dns-and-did-web' : 'dns-only-unpinned-key',
         trust_score_breakdown: breakdown,
+        self_declared_flags_ignored: { hasJwk, schemaValid, defaultDeny, taintTracking },
         doh_verification: {
           domain_queried: doh.domain,
           dns_status: doh.dnsStatus,
@@ -270,7 +298,7 @@ export class IsolatedPeerWorkerRuntime {
         },
         verified_at: new Date().toISOString(),
         worker_sandbox: this.workerId,
-        dom_access: 'NONE (Zero-DOM Web Worker)',
+        dom_access: isIsolatedWorkerRealm ? 'NONE (Zero-DOM Web Worker)' : 'DEGRADED (in-process)',
       };
     }
 

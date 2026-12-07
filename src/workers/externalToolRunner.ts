@@ -1,5 +1,5 @@
+import { invokeMcpStreamableHttpTool } from '../kernel/mcpClient';
 import type { AgentNetworkManifest } from '../kernel/schema';
-import { auditSpdxAndResidency } from './openWebData';
 
 export async function executeExternalOrManifestTool(params: {
   peerId: string;
@@ -12,6 +12,35 @@ export async function executeExternalOrManifestTool(params: {
   const declaredTools = manifest?.agents.flatMap((a) => a.tools ?? []) ?? [];
   const matchedTool = declaredTools.find((t) => t.name === toolName);
 
+  // 1. Real MCP Streamable HTTP (`tools/call`) execution
+  if (matchedTool?.mcp_endpoint_url) {
+    try {
+      const mcpResult = await invokeMcpStreamableHttpTool(matchedTool.mcp_endpoint_url, toolName, args);
+      return {
+        peer_id: peerId,
+        network_id: manifest?.network_id ?? peerId,
+        tool: toolName,
+        data_source: 'live-mcp-streamable-http',
+        endpoint_url: matchedTool.mcp_endpoint_url,
+        response_data: mcpResult,
+        execution_sandbox: workerId,
+        timestamp: new Date().toISOString(),
+      };
+    } catch (err) {
+      return {
+        peer_id: peerId,
+        network_id: manifest?.network_id ?? peerId,
+        tool: toolName,
+        data_source: 'upstream_unavailable',
+        endpoint_url: matchedTool.mcp_endpoint_url,
+        error: err instanceof Error ? err.message : String(err),
+        execution_sandbox: workerId,
+        timestamp: new Date().toISOString(),
+      };
+    }
+  }
+
+  // 2. Real Live External HTTP Endpoint execution
   if (matchedTool?.endpoint_url) {
     const method = matchedTool.http_method ?? 'GET';
     const controller = new AbortController();
@@ -32,6 +61,19 @@ export async function executeExternalOrManifestTool(params: {
         body: method === 'POST' ? JSON.stringify(args) : undefined,
         signal: controller.signal,
       });
+      if (!res.ok) {
+        return {
+          peer_id: peerId,
+          network_id: manifest?.network_id ?? peerId,
+          tool: toolName,
+          data_source: 'upstream_unavailable',
+          endpoint_url: url.toString(),
+          http_status: res.status,
+          error: `Upstream HTTP ${res.status}`,
+          execution_sandbox: workerId,
+          timestamp: new Date().toISOString(),
+        };
+      }
       const text = await res.text();
       let parsed: unknown = text;
       try {
@@ -47,7 +89,7 @@ export async function executeExternalOrManifestTool(params: {
         endpoint_url: url.toString(),
         http_status: res.status,
         response_data: parsed,
-        execution_sandbox: `${workerId} (Zero-DOM Web Worker)`,
+        execution_sandbox: workerId,
         timestamp: new Date().toISOString(),
       };
     } catch (err) {
@@ -55,10 +97,10 @@ export async function executeExternalOrManifestTool(params: {
         peer_id: peerId,
         network_id: manifest?.network_id ?? peerId,
         tool: toolName,
-        data_source: 'external-endpoint-unreachable',
+        data_source: 'upstream_unavailable',
         endpoint_url: matchedTool.endpoint_url,
         error: err instanceof Error ? err.message : String(err),
-        execution_sandbox: `${workerId} (Zero-DOM Web Worker)`,
+        execution_sandbox: workerId,
         timestamp: new Date().toISOString(),
       };
     } finally {
@@ -66,32 +108,15 @@ export async function executeExternalOrManifestTool(params: {
     }
   }
 
-  const schemaProps =
-    typeof matchedTool?.input_schema?.properties === 'object' && matchedTool.input_schema.properties !== null
-      ? Object.keys(matchedTool.input_schema.properties as Record<string, unknown>)
-      : [];
-  const spdxCheck =
-    typeof args.license === 'string'
-      ? auditSpdxAndResidency({
-          jurisdiction: String(args.jurisdiction ?? 'EU-GDPR'),
-          workload: String(args.project_name ?? args.query ?? manifest?.name ?? 'Open Research'),
-          license: args.license,
-        })
-      : null;
-
+  // 3. Honest refusal when an imported manifest declares metadata only with no executable endpoint
   return {
     peer_id: peerId,
     network_id: manifest?.network_id ?? peerId,
     tool: toolName,
-    tool_description: matchedTool?.description ?? 'External OAW peer invocation',
-    schema_validated_fields: schemaProps,
-    received_fields: Object.keys(args),
-    compliance_evaluation: spdxCheck ?? {
-      eligible: true,
-      basis: `Verified against ${manifest?.name} agent instructions inside zero-DOM sandbox.`,
-    },
-    data_source: 'isolated-manifest-worker',
-    execution_sandbox: `${workerId} (Zero-DOM Web Worker)`,
+    status: 'no_executable_endpoint',
+    data_source: 'upstream_unavailable',
+    error: `Tool "${toolName}" on "${manifest?.name ?? peerId}" declares no executable endpoint_url or mcp_endpoint_url. Refusing to fabricate a result.`,
+    execution_sandbox: workerId,
     timestamp: new Date().toISOString(),
   };
 }

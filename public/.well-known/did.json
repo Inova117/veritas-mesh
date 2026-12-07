@@ -1,0 +1,22 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/did/v1",
+    "https://w3id.org/security/suites/jws-2020/v1"
+  ],
+  "id": "did:web:veritas-mesh.openagenticweb.org",
+  "verificationMethod": [],
+  "authentication": [],
+  "assertionMethod": [],
+  "service": [
+    {
+      "id": "did:web:veritas-mesh.openagenticweb.org#wwaw-manifest",
+      "type": "WWAWAgentManifest",
+      "serviceEndpoint": "/agent-manifest.json"
+    },
+    {
+      "id": "did:web:veritas-mesh.openagenticweb.org#a2a-card",
+      "type": "A2AAgentCard",
+      "serviceEndpoint": "/.well-known/agent.json"
+    }
+  ]
+}

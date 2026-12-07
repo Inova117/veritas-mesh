@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
- * Veritas Mesh — Real 4-Origin Multi-Origin Federation Launcher
+ * Veritas Mesh — Real 4-Origin Multi-Origin Federation Launcher (V9 Hardened)
  *
  * Launches 4 independent HTTP origins in parallel:
- *   - http://127.0.0.1:4600  Veritas Hub (Coordinator Origin)
+ *   - http://127.0.0.1:4600  Veritas Hub (Coordinator Origin; X-Frame-Options: DENY + frame-ancestors 'none')
  *   - http://127.0.0.1:4601  ClinicalTrials & OpenFDA Peer Origin
  *   - http://127.0.0.1:4602  NANDA Trust Registry Peer Origin
  *   - http://127.0.0.1:4603  Climate & Compute Peer Origin
  *
- * Each peer origin serves its own `/agent-manifest.json`, `/agent-network.json`,
- * `/links.json`, `/peer-runtime.html`, and `/peer-agent-runtime.js` with strict
- * `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin` headers.
+ * Each peer origin mints an independent Origin Root ECDSA P-256 keypair published at:
+ *   - GET  /.well-known/did.json     (W3C did:web Document with pinned P-256 publicKeyJwk)
+ *   - GET  /.well-known/agent.json   (A2A AgentCard)
+ *   - POST /oaw/attest-session       (Signs sandboxed iframe's non-extractable session key!)
+ *   - POST /mcp                      (Real MCP Streamable HTTP: initialize, tools/list, tools/call)
+ *   - GET  /agent-manifest.json, /agent-network.json, /links.json, /peer-runtime.html, /peer-agent-runtime.js
  */
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -21,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const encoder = new TextEncoder();
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -32,6 +36,57 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
+
+function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+function bytesToBase64Url(bytes) {
+  return Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function sha256Hex(str) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(str));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function mintOriginRootIdentity(originUrl) {
+  const hostEncoded = new URL(originUrl).host.replace(':', '%3A');
+  const did = `did:web:${hostEncoded}`;
+  const keyPair = await globalThis.crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign', 'verify'],
+  );
+  const publicKeyJwk = await globalThis.crypto.subtle.exportKey('jwk', keyPair.publicKey);
+  const thumbprint = (
+    await sha256Hex(canonicalJson({ crv: publicKeyJwk.crv, kty: publicKeyJwk.kty, x: publicKeyJwk.x, y: publicKeyJwk.y }))
+  ).slice(0, 24);
+  return { did, keyPair, publicKeyJwk, thumbprint };
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 256_000) reject(new Error('Body too large'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
 
 export const MULTI_ORIGIN_TOPOLOGY = {
   hub: { id: 'veritas-mesh.hub', name: 'Veritas Hub (Coordinator)', port: 4600, origin: 'http://127.0.0.1:4600' },
@@ -62,7 +117,7 @@ export const MULTI_ORIGIN_TOPOLOGY = {
 
 function createHubServer(hubOrigin) {
   const csp =
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https: http://127.0.0.1:* http://localhost:*; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self';";
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self';";
 
   return http.createServer((req, res) => {
     if (req.method === 'OPTIONS') {
@@ -93,6 +148,7 @@ function createHubServer(hubOrigin) {
       'Access-Control-Expose-Headers': 'Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-OAW-Origin',
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Content-Security-Policy': csp,
       'X-OAW-Origin': hubOrigin,
@@ -101,18 +157,63 @@ function createHubServer(hubOrigin) {
   });
 }
 
-function createPeerServer(peer, hubOrigin) {
+async function createPeerServer(peer, hubOrigin) {
+  const rootIdentity = await mintOriginRootIdentity(peer.origin);
   const peerRuntimeHtml = readFileSync(path.join(PUBLIC_DIR, 'peer-runtime.html'), 'utf8');
   const peerRuntimeJs = readFileSync(path.join(PUBLIC_DIR, 'federation', 'peer-agent-runtime.js'), 'utf8');
   const peerIndexHtml = readFileSync(path.join(peer.dir, 'index.html'), 'utf8').replace(
     '../peer-agent-runtime.js',
     './peer-agent-runtime.js',
   );
+  const agentNetwork = JSON.parse(readFileSync(path.join(peer.dir, 'agent-network.json'), 'utf8'));
+  const declaredTools = (agentNetwork.agents ?? []).flatMap((a) => a.tools ?? []);
+
+  const didDocument = JSON.stringify(
+    {
+      '@context': ['https://www.w3.org/ns/did/v1', 'https://w3id.org/security/suites/jws-2020/v1'],
+      id: rootIdentity.did,
+      verificationMethod: [
+        {
+          id: `${rootIdentity.did}#origin-key-1`,
+          type: 'JsonWebKey2020',
+          controller: rootIdentity.did,
+          publicKeyJwk: rootIdentity.publicKeyJwk,
+        },
+      ],
+      assertionMethod: [`${rootIdentity.did}#origin-key-1`],
+      authentication: [`${rootIdentity.did}#origin-key-1`],
+    },
+    null,
+    2,
+  );
+
+  const a2aAgentCard = JSON.stringify(
+    {
+      name: agentNetwork.name,
+      description: agentNetwork.description,
+      url: peer.origin,
+      version: '1.0.0',
+      protocolVersion: '0.2.5',
+      capabilities: { streaming: false, pushNotifications: false },
+      skills: declaredTools.map((t) => ({
+        id: t.name,
+        name: t.name,
+        description: t.description,
+      })),
+    },
+    null,
+    2,
+  );
+
   const linksPayload = JSON.stringify(
     {
       protocol: 'nsdeploy-link/v1',
       peer_id: peer.id,
       origin: peer.origin,
+      did: rootIdentity.did,
+      did_document_url: `${peer.origin}/.well-known/did.json`,
+      a2a_agent_card_url: `${peer.origin}/.well-known/agent.json`,
+      mcp_endpoint_url: `${peer.origin}/mcp`,
       manifest_url: `${peer.origin}/agent-manifest.json`,
       network_url: `${peer.origin}/agent-network.json`,
       runtime_url: `${peer.origin}/peer-runtime.html`,
@@ -124,8 +225,8 @@ function createPeerServer(peer, hubOrigin) {
 
   const baseHeaders = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-OAW-Signature, X-OAW-Origin',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, X-OAW-Signature, X-OAW-Origin',
     'Access-Control-Expose-Headers': 'Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-OAW-Peer-Origin',
     'Cross-Origin-Resource-Policy': 'cross-origin',
     'X-Content-Type-Options': 'nosniff',
@@ -133,7 +234,7 @@ function createPeerServer(peer, hubOrigin) {
     'X-OAW-Peer-Origin': peer.origin,
   };
 
-  return http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, baseHeaders);
       res.end();
@@ -141,6 +242,123 @@ function createPeerServer(peer, hubOrigin) {
     }
 
     const reqPath = (req.url ?? '/').split('?')[0];
+
+    if (reqPath === '/.well-known/did.json') {
+      res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(didDocument);
+      return;
+    }
+
+    if (reqPath === '/.well-known/agent.json') {
+      res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(a2aAgentCard);
+      return;
+    }
+
+    // Cryptographically sign the sandboxed iframe's non-extractable session key under this origin's did:web key
+    if (reqPath === '/oaw/attest-session' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const now = Date.now();
+        const attestationCore = {
+          did: rootIdentity.did,
+          peerId: String(body.peerId ?? peer.id),
+          sessionThumbprint: String(body.sessionThumbprint ?? ''),
+          sessionPublicKeyJwk: body.sessionPublicKeyJwk,
+          issuedAt: new Date(now).toISOString(),
+          expiresAt: new Date(now + 3_600_000).toISOString(),
+          rootKeyThumbprint: rootIdentity.thumbprint,
+        };
+        const sigBuf = await globalThis.crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          rootIdentity.keyPair.privateKey,
+          encoder.encode(canonicalJson(attestationCore)),
+        );
+        res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ...attestationCore, signature: bytesToBase64Url(new Uint8Array(sigBuf)) }));
+      } catch (err) {
+        res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+      return;
+    }
+
+    // Real MCP Streamable HTTP endpoint (initialize, tools/list, tools/call)
+    if (reqPath === '/mcp' && req.method === 'POST') {
+      try {
+        const rpc = await readJsonBody(req);
+        const rpcId = rpc.id ?? 1;
+        if (rpc.method === 'initialize') {
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: {
+                protocolVersion: '2025-03-26',
+                capabilities: { tools: {} },
+                serverInfo: { name: agentNetwork.name, version: '1.0.0' },
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'tools/list') {
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: {
+                tools: declaredTools.map((t) => ({
+                  name: t.name,
+                  description: t.description,
+                  inputSchema: t.input_schema,
+                })),
+              },
+            }),
+          );
+          return;
+        }
+        if (rpc.method === 'tools/call') {
+          const toolName = String(rpc.params?.name ?? '');
+          const matched = declaredTools.find((t) => t.name === toolName);
+          if (!matched) {
+            res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unknown MCP tool "${toolName}"` } }));
+            return;
+          }
+          res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: {
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      peer: peer.id,
+                      did: rootIdentity.did,
+                      tool: toolName,
+                      receivedArguments: rpc.params?.arguments ?? {},
+                      transport: 'mcp-streamable-http',
+                    }),
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: `Unsupported MCP method "${rpc.method}"` } }));
+      } catch (err) {
+        res.writeHead(400, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: err instanceof Error ? err.message : String(err) } }));
+      }
+      return;
+    }
 
     if (reqPath === '/peer-runtime.html') {
       res.writeHead(200, { ...baseHeaders, 'Content-Type': 'text/html; charset=utf-8' });
@@ -178,6 +396,8 @@ function createPeerServer(peer, hubOrigin) {
     res.writeHead(404, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ error: 'Not found', path: reqPath, peer: peer.id }));
   });
+
+  return { server, rootIdentity };
 }
 
 async function listen(server, port) {
@@ -206,18 +426,21 @@ export async function startMultiOriginFederation(options = {}) {
   servers.push(hubServer);
 
   const peerOrigins = {};
+  const peerRootKeys = {};
   for (const peer of MULTI_ORIGIN_TOPOLOGY.peers) {
     const port = options.peerPorts?.[peer.id] ?? peer.port;
     const origin = `http://127.0.0.1:${port}`;
-    const peerServer = createPeerServer({ ...peer, port, origin }, hubOrigin);
+    const { server: peerServer, rootIdentity } = await createPeerServer({ ...peer, port, origin }, hubOrigin);
     await listen(peerServer, port);
     servers.push(peerServer);
     peerOrigins[peer.id] = origin;
+    peerRootKeys[peer.id] = { did: rootIdentity.did, thumbprint: rootIdentity.thumbprint, publicKeyJwk: rootIdentity.publicKeyJwk };
   }
 
   return {
     hubOrigin,
     peerOrigins,
+    peerRootKeys,
     async close() {
       await Promise.all(
         servers.map(
@@ -234,13 +457,12 @@ export async function startMultiOriginFederation(options = {}) {
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isDirectRun) {
   const cluster = await startMultiOriginFederation({ autoBuild: true });
-  console.log('\nVeritas Mesh — 4-Origin Real Cross-Origin Federation Cluster ONLINE:');
-  console.log(`  [HUB]      ${cluster.hubOrigin}  (Veritas Hub Coordinator)`);
-  console.log(`  [PEER 1]   ${cluster.peerOrigins['clinical-trials']}  (ClinicalTrials & OpenFDA)`);
-  console.log(`  [PEER 2]   ${cluster.peerOrigins['nanda-registry']}  (NANDA Trust Registry)`);
-  console.log(`  [PEER 3]   ${cluster.peerOrigins['climate-compute']}  (Climate & Compute)`);
-  console.log('\nOpen http://127.0.0.1:4600 -> Federation -> "Live Cross-Origin Sandboxed Iframes"');
-  console.log('Press Ctrl+C to stop all 4 HTTP origins.\n');
+  console.log('\nVeritas Mesh — 4-Origin Real Cross-Origin Federation Cluster ONLINE (did:web + MCP + A2A):');
+  console.log(`  [HUB]      ${cluster.hubOrigin}  (Veritas Hub · X-Frame-Options: DENY)`);
+  console.log(`  [PEER 1]   ${cluster.peerOrigins['clinical-trials']}  (did:web=${cluster.peerRootKeys['clinical-trials'].thumbprint.slice(0, 12)}… · /mcp)`);
+  console.log(`  [PEER 2]   ${cluster.peerOrigins['nanda-registry']}  (did:web=${cluster.peerRootKeys['nanda-registry'].thumbprint.slice(0, 12)}… · /mcp)`);
+  console.log(`  [PEER 3]   ${cluster.peerOrigins['climate-compute']}  (did:web=${cluster.peerRootKeys['climate-compute'].thumbprint.slice(0, 12)}… · /mcp)`);
+  console.log('\nPress Ctrl+C to stop all 4 HTTP origins.\n');
 
   const shutdown = async () => {
     await cluster.close();

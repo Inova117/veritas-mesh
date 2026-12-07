@@ -1,5 +1,5 @@
 import { callByokLlm } from '../providers';
-import type { ByokConfig, DiscoveredPeer, ExecutionPlan, PlannedStep } from '../schema';
+import type { ByokConfig, DiscoveredPeer, ExecutionPlan, PlannedStep, ToolDefinition } from '../schema';
 import { extractMissionEntities } from './entities';
 
 export interface PlanOverrides {
@@ -10,6 +10,80 @@ export interface PlanOverrides {
   gpuHours?: number;
   region?: string;
   carbonCapKg?: number;
+}
+
+/**
+ * Validates that a step DAG is acyclic (Kahn's topological check) and every `dependsOn` reference exists.
+ */
+export function validateAcyclicDag(steps: PlannedStep[]): { valid: boolean; reason?: string } {
+  const byId = new Map(steps.map((s) => [s.stepId, s]));
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+
+  for (const s of steps) {
+    inDegree.set(s.stepId, 0);
+    dependents.set(s.stepId, []);
+  }
+
+  for (const s of steps) {
+    for (const dep of s.dependsOn) {
+      if (!byId.has(dep)) return { valid: false, reason: `UNKNOWN_DEPENDENCY:${dep}` };
+      inDegree.set(s.stepId, (inDegree.get(s.stepId) ?? 0) + 1);
+      dependents.get(dep)!.push(s.stepId);
+    }
+  }
+
+  const queue = Array.from(inDegree.entries())
+    .filter(([, deg]) => deg === 0)
+    .map(([id]) => id);
+  let visited = 0;
+
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    visited += 1;
+    for (const next of dependents.get(id) ?? []) {
+      const deg = (inDegree.get(next) ?? 1) - 1;
+      inDegree.set(next, deg);
+      if (deg === 0) queue.push(next);
+    }
+  }
+
+  return visited === steps.length ? { valid: true } : { valid: false, reason: 'DAG_CYCLE_DETECTED' };
+}
+
+function findMatchingExternalTools(
+  goal: string,
+  peers: DiscoveredPeer[],
+): Array<{ peer: DiscoveredPeer; tool: ToolDefinition; score: number }> {
+  const builtinIds = new Set(['nanda-registry', 'clinical-trials', 'climate-compute']);
+  const stopWords = new Set(['with', 'from', 'that', 'this', 'have', 'find', 'check', 'plan', 'book', 'make', 'into', 'over', 'using', 'under', 'while', 'about', 'want', 'need']);
+  const goalTokens = Array.from(
+    new Set(
+      goal
+        .toLowerCase()
+        .split(/[^a-z0-9_-]+/)
+        .filter((t) => t.length >= 3 && !stopWords.has(t)),
+    ),
+  );
+
+  const matches: Array<{ peer: DiscoveredPeer; tool: ToolDefinition; score: number }> = [];
+  for (const peer of peers) {
+    if (builtinIds.has(peer.peerId)) continue;
+    for (const agent of peer.manifest.agents) {
+      for (const tool of agent.tools ?? []) {
+        const schemaKeys =
+          typeof tool.input_schema?.properties === 'object' && tool.input_schema.properties !== null
+            ? Object.keys(tool.input_schema.properties as Record<string, unknown>).join(' ')
+            : '';
+        const corpus = `${peer.peerId} ${peer.name} ${peer.manifest.description} ${agent.instructions} ${tool.name} ${tool.description} ${schemaKeys}`.toLowerCase();
+        const hits = goalTokens.filter((tok) => corpus.includes(tok));
+        if (hits.length >= 1) {
+          matches.push({ peer, tool, score: hits.length });
+        }
+      }
+    }
+  }
+  return matches.sort((a, b) => b.score - a.score);
 }
 
 export function buildDeterministicDagPlan(
@@ -26,22 +100,44 @@ export function buildDeterministicDagPlan(
   const region = overrides?.region ?? entities.region ?? 'EU-Nordic-Hydro';
   const carbonCapKg = overrides?.carbonCapKg ?? entities.carbonCapKg ?? 120;
 
-  const hasClinicalIntent = Boolean(clinicalCondition);
-  const hasTravelIntent = Boolean(origin && destination) || /\b(travel|trip|route|rail|flight|train|carbon|transit)\b/i.test(goal);
-  const hasComputeIntent = Boolean(gpuHours) || /\b(gpu|compute|cloud|cluster|gdpr|compliance|spdx|license|h100|a100|mi300x)\b/i.test(goal);
+  const hasClinicalIntent = Boolean(clinicalCondition) || Boolean(overrides?.drugName);
+  const hasTravelIntent =
+    Boolean(origin && destination) ||
+    /\b(co2|carbon|emissions|rail|train|flight|route|transit)\b/i.test(goal);
+  const hasComputeIntent =
+    Boolean(gpuHours) ||
+    /\b(gpu|compute|cloud|cluster|gdpr|spdx|license|h100|a100|mi300x)\b/i.test(goal);
 
-  const steps: PlannedStep[] = [];
+  const externalToolMatches = findMatchingExternalTools(goal, peers);
   const peerMap = new Map(peers.map((p) => [p.peerId, p]));
+  const steps: PlannedStep[] = [];
 
-  const runClinical = hasClinicalIntent || (!hasTravelIntent && !hasComputeIntent && entities.externalPeersMatched.length === 0);
-  const runTravel = hasTravelIntent;
-  const runCompute = hasComputeIntent;
+  // HONEST REFUSAL: if NO registered peer tool matches the user's goal, NEVER silently run oncology trials!
+  const hasAnyCapablePeer =
+    (hasClinicalIntent && peerMap.has('clinical-trials')) ||
+    ((hasTravelIntent || hasComputeIntent) && peerMap.has('climate-compute')) ||
+    externalToolMatches.length > 0;
+
+  if (!hasAnyCapablePeer) {
+    const availableCapabilities = peers
+      .flatMap((p) => p.manifest.agents.flatMap((a) => (a.tools ?? []).map((t) => `${p.peerId}:${t.name}`)))
+      .join(', ');
+    return {
+      planId: `plan_${globalThis.crypto.randomUUID().slice(0, 8)}`,
+      plannerMode: 'semantic-deterministic-dag',
+      status: 'no_capable_peer',
+      refusalReason: `No mounted Open Agentic Web peer declares tools capable of fulfilling "${goal.slice(0, 120)}". Mounted capabilities: ${availableCapabilities || 'none'}. Connect an MCP Streamable HTTP server or OAW peer in Federation to extend capabilities.`,
+      goal,
+      extractedEntities: { ...entities, externalPeersMatched: [] },
+      steps: [],
+    };
+  }
 
   const targetPeersToVerify: string[] = [];
-  if (runClinical && peerMap.has('clinical-trials')) targetPeersToVerify.push('clinical-trials');
-  if ((runTravel || runCompute) && peerMap.has('climate-compute')) targetPeersToVerify.push('climate-compute');
-  for (const extId of entities.externalPeersMatched) {
-    if (peerMap.has(extId)) targetPeersToVerify.push(extId);
+  if (hasClinicalIntent && peerMap.has('clinical-trials')) targetPeersToVerify.push('clinical-trials');
+  if ((hasTravelIntent || hasComputeIntent) && peerMap.has('climate-compute')) targetPeersToVerify.push('climate-compute');
+  for (const m of externalToolMatches) {
+    if (!targetPeersToVerify.includes(m.peer.peerId)) targetPeersToVerify.push(m.peer.peerId);
   }
 
   if (peerMap.has('nanda-registry')) {
@@ -55,19 +151,17 @@ export function buildDeterministicDagPlan(
         args: {
           network_id: p.manifest.network_id,
           did: p.did,
+          did_web_pinned: p.keyTrustStatus === 'did-web-pinned',
           has_jwk: Boolean(p.publicKeyJwk),
-          schema_valid: p.validation.valid,
-          default_deny: Boolean(p.manifest.security?.default_deny),
-          taint_tracking: Boolean(p.manifest.security?.taint_track_remote_outputs),
-          zero_dom_sandbox: true,
+          zero_dom_sandbox: p.transport === 'web-worker' || p.transport === 'iframe-sandbox',
         },
         dependsOn: [],
-        rationale: `Verify ${p.name} (${p.did}) via live Cloudflare DoH & cryptographic trust scoring.`,
+        rationale: `Verify ${p.name} (${p.did}) via live Cloudflare DoH DNSSEC resolution.`,
       });
     }
   }
 
-  if (runClinical && peerMap.has('clinical-trials')) {
+  if (hasClinicalIntent && peerMap.has('clinical-trials')) {
     const dep = steps.some((s) => s.stepId === 'verify_clinical-trials') ? ['verify_clinical-trials'] : [];
     const cond = clinicalCondition ?? 'non-small cell lung cancer';
     const drug = drugName ?? 'osimertinib';
@@ -94,19 +188,19 @@ export function buildDeterministicDagPlan(
   }
 
   const climateDep = steps.some((s) => s.stepId === 'verify_climate-compute') ? ['verify_climate-compute'] : [];
-  if (runTravel && peerMap.has('climate-compute')) {
+  if (hasTravelIntent && origin && destination && peerMap.has('climate-compute')) {
     steps.push({
       stepId: 'estimate_route',
       peerId: 'climate-compute',
       toolName: 'climate.estimate_route',
       capability: 'climate:estimate_route',
-      args: { origin: origin ?? 'Tokyo', destination: destination ?? 'Kyoto', prefer_rail: true },
+      args: { origin, destination, prefer_rail: true },
       dependsOn: climateDep,
-      rationale: `Geocode ${origin ?? 'Tokyo'} → ${destination ?? 'Kyoto'} via Open-Meteo and compute DEFRA CO2e.`,
+      rationale: `Geocode ${origin} → ${destination} via Open-Meteo and compute DEFRA CO2e.`,
     });
   }
 
-  if (runCompute && peerMap.has('climate-compute')) {
+  if (hasComputeIntent && peerMap.has('climate-compute')) {
     steps.push(
       {
         stepId: 'quote_gpu',
@@ -115,7 +209,7 @@ export function buildDeterministicDagPlan(
         capability: 'compute:quote_gpu',
         args: { gpu_hours: gpuHours ?? 120, region, sku: entities.gpuSku ?? 'H100-80GB' },
         dependsOn: climateDep,
-        rationale: `Optimize ${gpuHours ?? 120}h ${entities.gpuSku ?? 'H100-80GB'} across 5 regions.`,
+        rationale: `Optimize ${gpuHours ?? 120}h ${entities.gpuSku ?? 'H100-80GB'} across sovereign regions.`,
       },
       {
         stepId: 'audit_policy',
@@ -129,7 +223,7 @@ export function buildDeterministicDagPlan(
     );
   }
 
-  if ((runTravel || runCompute) && peerMap.has('climate-compute')) {
+  if ((hasTravelIntent || hasComputeIntent) && peerMap.has('climate-compute') && steps.some((s) => s.stepId === 'estimate_route' || s.stepId === 'quote_gpu')) {
     const deps: string[] = [];
     if (steps.some((s) => s.stepId === 'estimate_route')) deps.push('estimate_route');
     if (steps.some((s) => s.stepId === 'quote_gpu')) deps.push('quote_gpu');
@@ -144,33 +238,35 @@ export function buildDeterministicDagPlan(
     });
   }
 
-  for (const extId of entities.externalPeersMatched) {
-    const extPeer = peerMap.get(extId);
-    if (!extPeer) continue;
-    const firstAgent = extPeer.manifest.agents[0];
-    const firstTool = firstAgent?.tools?.[0];
-    const toolName = firstTool?.name ?? `${extPeer.peerId}.invoke`;
-    const capability = firstTool?.required_capability ?? firstAgent?.capabilities?.[0] ?? `${extPeer.peerId}:invoke`;
+  const seenExtPeers = new Set<string>();
+  for (const match of externalToolMatches) {
+    if (seenExtPeers.has(match.peer.peerId)) continue;
+    seenExtPeers.add(match.peer.peerId);
+    const props =
+      typeof match.tool.input_schema?.properties === 'object' && match.tool.input_schema.properties !== null
+        ? Object.keys(match.tool.input_schema.properties as Record<string, unknown>)
+        : [];
+    const mappedArgs: Record<string, unknown> = { query: goal };
+    if (props.includes('license')) mappedArgs.license = entities.license ?? 'Apache-2.0';
+    if (props.includes('jurisdiction')) mappedArgs.jurisdiction = '$sly:org_jurisdiction';
+    if (props.includes('project_name')) mappedArgs.project_name = 'Veritas Mesh Federated Mission';
+    if (props.includes('topic')) mappedArgs.topic = goal.slice(0, 80);
 
     steps.push({
-      stepId: `external_${extPeer.peerId}`,
-      peerId: extPeer.peerId,
-      toolName,
-      capability,
-      args: {
-        query: goal,
-        project_name: 'Veritas Mesh Federated Mission',
-        license: entities.license ?? 'Apache-2.0',
-        jurisdiction: '$sly:org_jurisdiction',
-      },
-      dependsOn: steps.some((s) => s.stepId === `verify_${extPeer.peerId}`) ? [`verify_${extPeer.peerId}`] : [],
-      rationale: `Invoke dynamically discovered external peer "${extPeer.name}" (${toolName}).`,
+      stepId: `external_${match.peer.peerId}`,
+      peerId: match.peer.peerId,
+      toolName: match.tool.name,
+      capability: match.tool.required_capability,
+      args: mappedArgs,
+      dependsOn: steps.some((s) => s.stepId === `verify_${match.peer.peerId}`) ? [`verify_${match.peer.peerId}`] : [],
+      rationale: `Invoke matched external peer "${match.peer.name}" (${match.tool.name}).`,
     });
   }
 
   return {
     planId: `plan_${globalThis.crypto.randomUUID().slice(0, 8)}`,
     plannerMode: 'semantic-deterministic-dag',
+    status: 'planned',
     goal,
     extractedEntities: {
       ...entities,
@@ -181,9 +277,52 @@ export function buildDeterministicDagPlan(
       gpuHours: gpuHours ?? entities.gpuHours,
       region,
       carbonCapKg,
+      externalPeersMatched: Array.from(seenExtPeers),
     },
     steps,
   };
+}
+
+export function validateLlmPlanSteps(steps: PlannedStep[], peers: DiscoveredPeer[]): PlannedStep[] | null {
+  const peerTools = new Map<string, Map<string, ToolDefinition>>();
+  for (const p of peers) {
+    const tools = new Map<string, ToolDefinition>();
+    for (const a of p.manifest.agents) {
+      for (const t of a.tools ?? []) tools.set(t.name, t);
+    }
+    peerTools.set(p.peerId, tools);
+  }
+
+  const normalized: PlannedStep[] = [];
+  for (const s of steps) {
+    if (typeof s.stepId !== 'string' || !s.stepId.trim()) return null;
+    const toolsMap = peerTools.get(s.peerId);
+    const toolDef = toolsMap?.get(s.toolName);
+    if (!toolDef) return null;
+    if (s.capability !== toolDef.required_capability) return null;
+
+    const args = typeof s.args === 'object' && s.args !== null ? s.args : {};
+    const requiredFields = Array.isArray(toolDef.input_schema?.required)
+      ? (toolDef.input_schema.required as string[])
+      : [];
+    for (const reqField of requiredFields) {
+      if (!(reqField in args) || args[reqField] === undefined || args[reqField] === '') return null;
+    }
+
+    normalized.push({
+      stepId: s.stepId,
+      peerId: s.peerId,
+      toolName: s.toolName,
+      capability: toolDef.required_capability,
+      args,
+      dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn.filter((d): d is string => typeof d === 'string') : [],
+      rationale: typeof s.rationale === 'string' ? s.rationale : 'Planned dynamically by BYOK LLM.',
+    });
+  }
+
+  if (normalized.length === 0) return null;
+  const dagCheck = validateAcyclicDag(normalized);
+  return dagCheck.valid ? normalized : null;
 }
 
 export async function generateDynamicDagPlan(params: {
@@ -212,37 +351,34 @@ export async function generateDynamicDagPlan(params: {
   try {
     const llmRes = await callByokLlm(
       params.byok,
-      'You are the Veritas Mesh DAG Planner. Output ONLY a JSON object: {"steps":[{"stepId":"s1","peerId":"...","toolName":"...","capability":"...","args":{},"dependsOn":[],"rationale":"..."}]}. Only use peerIds and toolNames present in the catalog. NEVER place raw PHI or sly_data secrets in tool arguments.',
-      `Mission: ${params.goal}\n\nMounted Peers & Tools:\n${JSON.stringify(toolCatalog, null, 2)}`,
-      () => JSON.stringify({ steps: deterministicPlan.steps }),
+      'You are the Veritas Mesh DAG Planner. Output ONLY JSON: {"status":"planned"|"no_capable_peer","refusalReason":"...","steps":[{"stepId":"s1","peerId":"...","toolName":"...","capability":"...","args":{},"dependsOn":[],"rationale":"..."}]}. Only use peerIds, toolNames, and capabilities from the catalog. If no tool matches the user goal, output {"status":"no_capable_peer","steps":[]}. NEVER place raw PHI or sly_data secrets in tool arguments.',
+      `Scrubbed Mission: ${params.goal}\n\nMounted Peers & Tools:\n${JSON.stringify(toolCatalog, null, 2)}`,
+      () => JSON.stringify({ status: deterministicPlan.status, steps: deterministicPlan.steps }),
     );
     if (llmRes.usedFallback) return deterministicPlan;
 
     const jsonMatch = llmRes.content.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return deterministicPlan;
-    const parsed = JSON.parse(jsonMatch[0]) as { steps?: PlannedStep[] };
-    if (!Array.isArray(parsed.steps) || parsed.steps.length === 0) return deterministicPlan;
+    const parsed = JSON.parse(jsonMatch[0]) as { status?: string; refusalReason?: string; steps?: PlannedStep[] };
+    if (parsed.status === 'no_capable_peer') {
+      return {
+        ...deterministicPlan,
+        plannerMode: 'byok-llm-dag',
+        status: 'no_capable_peer',
+        refusalReason: parsed.refusalReason ?? 'No mounted peer tool matches this goal.',
+        steps: [],
+      };
+    }
+    if (!Array.isArray(parsed.steps)) return deterministicPlan;
 
-    const validPeerIds = new Set(params.peers.map((p) => p.peerId));
-    const validatedSteps = parsed.steps.filter(
-      (s) =>
-        typeof s.stepId === 'string' &&
-        typeof s.peerId === 'string' &&
-        validPeerIds.has(s.peerId) &&
-        typeof s.toolName === 'string' &&
-        typeof s.capability === 'string',
-    );
-    if (validatedSteps.length === 0) return deterministicPlan;
+    const validatedSteps = validateLlmPlanSteps(parsed.steps, params.peers);
+    if (!validatedSteps) return deterministicPlan;
 
     return {
       ...deterministicPlan,
       plannerMode: 'byok-llm-dag',
-      steps: validatedSteps.map((s) => ({
-        ...s,
-        args: typeof s.args === 'object' && s.args !== null ? s.args : {},
-        dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn : [],
-        rationale: typeof s.rationale === 'string' ? s.rationale : 'Planned dynamically by BYOK LLM.',
-      })),
+      status: 'planned',
+      steps: validatedSteps,
     };
   } catch {
     return deterministicPlan;

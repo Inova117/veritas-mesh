@@ -202,6 +202,7 @@ export async function invokePeerToolCore(
   const workerRes = await transport.send({
     type: 'INVOKE',
     requestId: `rpc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    requestNonce: outboundEnvelope.nonce,
     toolName: params.toolName,
     capability: params.capability,
     args: safeArgs,
@@ -216,7 +217,17 @@ export async function invokePeerToolCore(
 
   const sigCheck = await verifySignedEnvelope(workerRes.envelope, peer.publicKeyJwk);
   const replayCheck = ctx.replayGuard.validateAndRecord(workerRes.envelope);
-  const fullCryptoOk = sigCheck.valid && replayCheck.ok;
+
+  // Cryptographic Request-Response Binding Check:
+  // Response MUST echo requestNonce, method, sourcePeer, and targetPeer inside its signed envelope!
+  const bindingOk =
+    workerRes.envelope.requestNonce === outboundEnvelope.nonce &&
+    workerRes.envelope.method === params.toolName &&
+    workerRes.envelope.sourcePeer === params.peerId &&
+    workerRes.envelope.targetPeer === ctx.hostId;
+  const bindingReason = bindingOk ? undefined : 'RESPONSE_BINDING_MISMATCH';
+
+  const fullCryptoOk = sigCheck.valid && replayCheck.ok && bindingOk;
   workerRes.envelope.verified = fullCryptoOk;
 
   await ctx.auditChain.append({
@@ -225,8 +236,8 @@ export async function invokePeerToolCore(
     sourcePeer: 'trust_verifier',
     targetPeer: params.peerId,
     summary: fullCryptoOk
-      ? `Verified ECDSA P-256 + Anti-Replay Nonce (${workerRes.envelope.nonce.slice(0, 8)}…) from ${peer.name}`
-      : `CRYPTO/REPLAY REJECTED from ${peer.name}: ${sigCheck.reason ?? replayCheck.reason}`,
+      ? `Verified ECDSA P-256 + Request-Bound Nonce (${workerRes.envelope.nonce.slice(0, 8)}…) from ${peer.name}`
+      : `CRYPTO/BINDING REJECTED from ${peer.name}: ${sigCheck.reason ?? replayCheck.reason ?? bindingReason}`,
     envelope: workerRes.envelope,
     latencyMs: workerRes.latencyMs,
   });
@@ -241,7 +252,7 @@ export async function invokePeerToolCore(
         latencyMs: Math.round(performance.now() - started),
         tainted: true,
         transport: transport.transport,
-        summary: `Cryptographic / anti-replay check failed: ${sigCheck.reason ?? replayCheck.reason}`,
+        summary: `Cryptographic / binding check failed: ${sigCheck.reason ?? replayCheck.reason ?? bindingReason}`,
       },
     };
   }
@@ -312,19 +323,28 @@ export async function invokePeerToolCore(
 
   ctx.emit();
 
+  const isUpstreamUnavailable = dataSource === 'upstream_unavailable' || sanitizedObj.status === 'no_executable_endpoint';
+  const stepStatus: MissionStepResult['status'] = !scan.safe
+    ? 'quarantined_injection'
+    : isUpstreamUnavailable
+      ? 'upstream_unavailable'
+      : 'verified';
+
   return {
     step: {
       stepId: params.stepId,
       peerId: params.peerId,
       toolName: params.toolName,
-      status: scan.safe ? 'verified' : 'quarantined_injection',
+      status: stepStatus,
       latencyMs: Math.max(1, Math.round(performance.now() - started)),
       tainted: true,
       transport: transport.transport,
       dataSource,
-      summary: scan.safe
-        ? `${peer.name} returned cryptographically verified data (${dataSource}).`
-        : `${peer.name} contained ${scan.findings.length} prompt-injection directive(s) — quarantined by Taint Firewall.`,
+      summary: !scan.safe
+        ? `${peer.name} contained ${scan.findings.length} prompt-injection directive(s) — quarantined by Taint Firewall.`
+        : isUpstreamUnavailable
+          ? `${peer.name} reported upstream unavailable: ${String(sanitizedObj.error ?? 'no data fabricated')}`
+          : `${peer.name} returned cryptographically verified data (${dataSource}).`,
       data: sanitizedObj,
       securityScan: scan,
     },

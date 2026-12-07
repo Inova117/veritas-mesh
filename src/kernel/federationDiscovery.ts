@@ -113,16 +113,10 @@ export function parseImportedHocon(hoconText: string): {
 }
 
 export function computeInitialStructuralTrust(
-  manifest: AgentNetworkManifest,
-  validation: ManifestValidationResult,
+  _manifest: AgentNetworkManifest,
+  _validation: ManifestValidationResult,
 ): number {
-  return Number(
-    (
-      0.25 +
-      (validation.valid ? 0.2 : 0) +
-      (manifest.security?.default_deny ? 0.1 : 0) +
-      (manifest.security?.taint_track_remote_outputs ? 0.1 : 0) +
-      0.15
-    ).toFixed(2),
-  );
+  // Never inflate trust from self-declared manifest JSON fields!
+  // Peers start at 0.0 (unverified) until did:web pinning + live cryptographic verification succeed.
+  return 0.0;
 }

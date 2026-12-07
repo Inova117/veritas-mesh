@@ -141,13 +141,16 @@ export async function auditExternalWwawOrigin(
     });
   }
 
-  // Check 2: WWAW MVP 0.3 Profile Declaration
-  const profileStr = typeof manifestJson?.profile === 'string' ? manifestJson.profile : '';
+  // Check 2: Exact WWAW MVP 0.3 Profile Declaration (never accept fuzzy substring matches!)
+  const profileStr = typeof manifestJson?.profile === 'string' ? manifestJson.profile.trim() : '';
   checks.push({
     id: 'manifest_profile_03',
     label: 'WWAW MVP Profile 0.3 Declaration',
-    passed: profileStr.includes('wwaw-mvp-0.3') || profileStr.includes('0.3'),
-    details: profileStr ? `profile="${profileStr}"` : 'Missing `profile` field (expected wwaw-mvp-0.3).',
+    passed: profileStr === 'wwaw-mvp-0.3',
+    details:
+      profileStr === 'wwaw-mvp-0.3'
+        ? 'Exact profile="wwaw-mvp-0.3" declared.'
+        : `Missing or non-exact profile ("${profileStr || 'missing'}"); expected exact "wwaw-mvp-0.3".`,
   });
 
   const extracted = manifestJson
@@ -206,17 +209,15 @@ export async function auditExternalWwawOrigin(
         : 'Missing Access-Control-Allow-Origin header.',
   });
 
-  // Check 7: Cross-Origin Resource Policy (`Cross-Origin-Resource-Policy`)
-  const corpOk = corpHeader === 'cross-origin' || (corsPassed && Boolean(manifestJson?.peer_policy));
+  // Check 7: Real HTTP Cross-Origin Resource Policy header (NEVER pass on peer_policy JSON key alone!)
+  const corpOk = corpHeader === 'cross-origin';
   checks.push({
     id: 'corp_header',
-    label: 'Cross-Origin Resource Policy (CORP / Peer Policy)',
+    label: 'Cross-Origin Resource Policy (HTTP CORP Header)',
     passed: corpOk,
-    details: corpHeader
+    details: corpOk
       ? `Cross-Origin-Resource-Policy: ${corpHeader}`
-      : corpOk
-        ? 'CORS * + explicit peer_policy declared (add CORP: cross-origin for strict COEP).'
-        : 'Missing Cross-Origin-Resource-Policy: cross-origin header.',
+      : `Missing required HTTP header Cross-Origin-Resource-Policy: cross-origin (found "${corpHeader ?? 'none'}").`,
   });
 
   // Check 8: Fetch & Structurally Validate Referenced HOCON / JSON Network

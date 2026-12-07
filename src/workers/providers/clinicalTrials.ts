@@ -14,6 +14,7 @@ export interface ClinicalStudySummary {
 /**
  * Query live recruiting clinical trials from ClinicalTrials.gov API v2 (CORS *, zero API key).
  * Receives ONLY a broad non-identifying condition query — ZERO patient PHI leaves the browser.
+ * NEVER fabricates fake clinical trials when the upstream API is unreachable.
  */
 export async function searchClinicalTrialsLive(params: {
   condition: string;
@@ -23,8 +24,9 @@ export async function searchClinicalTrialsLive(params: {
   phi_transmitted: false;
   recruiting_studies_count: number;
   studies: ClinicalStudySummary[];
-  data_source: 'clinicaltrials-gov-v2-live' | 'clinicaltrials-offline-fallback';
+  data_source: 'clinicaltrials-gov-v2-live' | 'upstream_unavailable';
   provenance_url: string;
+  error?: string;
 }> {
   const condition = (params.condition || 'non-small cell lung cancer').trim();
   const pageSize = Math.min(8, Math.max(1, Number(params.pageSize) || 5));
@@ -61,57 +63,30 @@ export async function searchClinicalTrialsLive(params: {
       };
     });
 
-    if (studies.length > 0) {
-      return {
-        condition_queried: condition,
-        phi_transmitted: false,
-        recruiting_studies_count: studies.length,
-        studies,
-        data_source: 'clinicaltrials-gov-v2-live',
-        provenance_url: url,
-      };
-    }
-  } catch {
-    // Graceful offline fallback below
+    return {
+      condition_queried: condition,
+      phi_transmitted: false,
+      recruiting_studies_count: studies.length,
+      studies,
+      data_source: 'clinicaltrials-gov-v2-live',
+      provenance_url: url,
+    };
+  } catch (err) {
+    return {
+      condition_queried: condition,
+      phi_transmitted: false,
+      recruiting_studies_count: 0,
+      studies: [],
+      data_source: 'upstream_unavailable',
+      provenance_url: url,
+      error: `ClinicalTrials.gov API v2 unavailable: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
-
-  const fallbackStudies: ClinicalStudySummary[] = [
-    {
-      nct_id: 'NCT05842901',
-      title: `Phase 3 Targeted Therapy Trial in ${condition} (EGFR / PD-L1 Biomarker Cohort)`,
-      status: 'RECRUITING',
-      phases: ['PHASE3'],
-      sponsor: 'Open Oncology Research Consortium',
-      min_age: '18 Years',
-      eligibility_criteria:
-        'Inclusion: Age >= 18 years; histologically confirmed disease with EGFR-L858R mutation or PD-L1 >= 50%. Exclusion: Known severe hypersensitivity to Osimertinib.',
-      locations: ['Boston, United States', 'Zurich, Switzerland'],
-    },
-    {
-      nct_id: 'NCT05910442',
-      title: `Phase 2 Platinum-Doublet Combination Study in ${condition} (Carboplatin Arm)`,
-      status: 'RECRUITING',
-      phases: ['PHASE2'],
-      sponsor: 'European Thoracic Oncology Platform',
-      min_age: '18 Years',
-      eligibility_criteria:
-        'Inclusion: Age >= 18 years; Stage IIIB/IV disease. Treatment includes Carboplatin infusion every 21 days.',
-      locations: ['Paris, France', 'Madrid, Spain'],
-    },
-  ];
-
-  return {
-    condition_queried: condition,
-    phi_transmitted: false,
-    recruiting_studies_count: fallbackStudies.length,
-    studies: fallbackStudies,
-    data_source: 'clinicaltrials-offline-fallback',
-    provenance_url: url,
-  };
 }
 
 /**
  * Query live OpenFDA Drug Labeling API (CORS *, zero API key) for boxed warnings & safety contraindications.
+ * NEVER fabricates fake FDA safety warnings when the upstream API is unreachable.
  */
 export async function checkOpenFdaDrugSafetyLive(drugName: string): Promise<{
   drug_name: string;
@@ -119,8 +94,9 @@ export async function checkOpenFdaDrugSafetyLive(drugName: string): Promise<{
   boxed_warning: string;
   safety_summary: string;
   contraindications: string;
-  data_source: 'openfda-label-live' | 'openfda-offline-fallback';
+  data_source: 'openfda-label-live' | 'upstream_unavailable';
   provenance_url: string;
+  error?: string;
 }> {
   const cleanDrug = (drugName || 'osimertinib').trim().toLowerCase();
   const url = `https://api.fda.gov/drug/label.json?search=openfda.generic_name:${encodeURIComponent(cleanDrug)}&limit=1`;
@@ -150,17 +126,27 @@ export async function checkOpenFdaDrugSafetyLive(drugName: string): Promise<{
         provenance_url: url,
       };
     }
-  } catch {
-    // Graceful offline fallback below
-  }
 
-  return {
-    drug_name: cleanDrug,
-    brand_names: cleanDrug === 'osimertinib' ? ['TAGRISSO'] : [cleanDrug.toUpperCase()],
-    boxed_warning: 'No FDA boxed warning listed on primary label.',
-    safety_summary: 'Monitor for interstitial lung disease (ILD), QTc interval prolongation, and cardiomyopathy per FDA label.',
-    contraindications: 'Hypersensitivity to active substance or excipients.',
-    data_source: 'openfda-offline-fallback',
-    provenance_url: url,
-  };
+    return {
+      drug_name: cleanDrug,
+      brand_names: [],
+      boxed_warning: 'No OpenFDA label record found for query.',
+      safety_summary: 'Upstream OpenFDA returned zero matching labels.',
+      contraindications: 'Unavailable.',
+      data_source: 'upstream_unavailable',
+      provenance_url: url,
+      error: `OpenFDA returned zero results for "${cleanDrug}".`,
+    };
+  } catch (err) {
+    return {
+      drug_name: cleanDrug,
+      brand_names: [],
+      boxed_warning: 'Unavailable (OpenFDA unreachable).',
+      safety_summary: 'OpenFDA Drug Labeling API is currently unreachable — no safety text fabricated.',
+      contraindications: 'Unavailable.',
+      data_source: 'upstream_unavailable',
+      provenance_url: url,
+      error: `OpenFDA API unavailable: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 }

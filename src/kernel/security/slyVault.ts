@@ -121,11 +121,14 @@ export class SlyDataVault {
       .map((raw) => raw.trim())
       .filter((t) => t.length >= 2)
       .map((raw) => {
-        const cleaned = raw.replace(/[>=<]+\d+%?/g, '').trim().toLowerCase();
-        const parts = cleaned.split(/[\s-]+/).filter((p) => p.length >= 2);
-        const gene = parts[0] ?? cleaned;
-        const allele = parts.length >= 2 && /[a-z]\d+[a-z]?/i.test(parts[1]) ? parts[1] : undefined;
-        return { full: cleaned, gene, allele };
+        const threshMatch = raw.match(/(>=|<=|>|<|≥|≤)\s*(\d{1,3})\s*%?/);
+        const minPct = threshMatch && (threshMatch[1] === '>=' || threshMatch[1] === '>' || threshMatch[1] === '≥') ? Number(threshMatch[2]) : undefined;
+        const cleaned = raw.replace(/(?:>=|<=|>|<|≥|≤)\s*\d+%?/g, '').trim().toLowerCase();
+        // Only split allele suffix when it matches an actual mutation allele like L858R, T790M, V600E (NEVER split "pd-l1" into "l1"!)
+        const alleleMatch = cleaned.match(/^([a-z0-9]+(?:-[a-z0-9]+)?)[\s-]+([a-z]\d{2,4}[a-z])$/i);
+        const gene = alleleMatch ? alleleMatch[1] : cleaned;
+        const allele = alleleMatch ? alleleMatch[2] : undefined;
+        return { full: cleaned, gene, allele, minPct };
       });
 
     const allergyTokens = allergiesRaw
@@ -137,51 +140,76 @@ export class SlyDataVault {
 
     const matchedTrials = studies.map((study) => {
       const rawCriteria = String(study.eligibility_criteria ?? '');
-      // Parse Inclusion vs Exclusion criteria sections structurally instead of blind substring matching
       const exclSplit = rawCriteria.split(/exclusion\s+criteria\s*:?/i);
       const inclusionText = `${study.title}\n${exclSplit[0] ?? ''}`.toLowerCase();
       const exclusionText = (exclSplit[1] ?? '').toLowerCase();
 
-      // Structured numeric age-range parsing (minimum AND maximum age bounds)
+      // Structured numeric age-range parsing (minimumAge, maximumAge, "Age 18 to 50 years", "18-50 years")
+      const rangeMatch = rawCriteria.match(/\b(?:age[ds]?|adults?)\s*(?:of\s+)?(\d{1,3})\s*(?:to|-|–|through)\s*(\d{1,3})\s*(?:years?|yrs?)?/i);
       const minAgeMatch = `${study.min_age} ${inclusionText}`.match(/(?:age\s*(?:>=|≥|at least|minimum)?\s*|^)(\d{1,3})\s*(?:years?|yrs?)/i);
-      const maxAgeMatch = rawCriteria.match(/(?:max(?:imum)?\s+age|age\s*(?:<=|≤|under|up to))\s*(\d{1,3})\s*(?:years?|yrs?)/i);
-      const minAgeNum = minAgeMatch ? Number(minAgeMatch[1]) : 18;
-      const maxAgeNum = maxAgeMatch ? Number(maxAgeMatch[1]) : 120;
+      const structMaxMatch = String(study.maximum_age ?? '').match(/(\d{1,3})/);
+      const textMaxMatch = rawCriteria.match(/(?:max(?:imum)?\s+age|age\s*(?:<=|≤|under|up to))\s*(\d{1,3})\s*(?:years?|yrs?)/i);
+      const minAgeNum = rangeMatch ? Number(rangeMatch[1]) : minAgeMatch ? Number(minAgeMatch[1]) : 18;
+      const maxAgeNum = structMaxMatch
+        ? Number(structMaxMatch[1])
+        : rangeMatch
+          ? Number(rangeMatch[2])
+          : textMaxMatch
+            ? Number(textMaxMatch[1])
+            : 120;
       const ageOk = Number.isFinite(patientAge) ? patientAge >= minAgeNum && patientAge <= maxAgeNum : true;
 
-      // Check allergy contraindication in trial intervention/title/inclusion OR explicit exclusion mentioning hypersensitivity
+      // Check allergy contraindication in trial intervention/title/inclusion OR explicit exclusion
       const allergyConflict = allergyTokens.some((allergy) => {
         const re = new RegExp(`\\b${escapeRe(allergy)}\\b`, 'i');
         return re.test(inclusionText) || re.test(exclusionText);
       });
 
-      // Detect wild-type / negative / exclusion of patient's biomarker (NEVER match "EGFR wild-type" as HIGH_MATCH!)
-      const biomarkerExcluded = parsedBiomarkers.some(({ full, gene, allele }) => {
-        const geneEsc = escapeRe(gene);
-        const fullEsc = escapeRe(full);
-        const wildTypeOrNegRe = new RegExp(
-          `\\b(?:${geneEsc}\\s*[-/]?\\s*(?:wild[- ]?type|wt|negative|neg)|wild[- ]?type\\s+${geneEsc}|no\\s+(?:known\\s+)?${geneEsc}(?:\\s+mutation)?|without\\s+${geneEsc}|excluding\\s+(?:known\\s+)?${geneEsc})\\b`,
+      // Detect ALL wild-type, negative, exclusion, exon-mismatch, and quantitative range-mismatch patterns!
+      const biomarkerExcluded = parsedBiomarkers.some(({ full, gene, allele, minPct }) => {
+        const genePat = gene.split(/[\s-]+/).map(escapeRe).join('[\\s\\-_]?');
+        const fullPat = full.split(/[\s-]+/).map(escapeRe).join('[\\s\\-_]?');
+        const negRe = new RegExp(
+          `\\b(?:${genePat}\\s*[-/]?\\s*(?:wild[- ]?type|wt|negative|neg|not\\s+permitted|excluded)|wild[- ]?type\\s+${genePat}|(?:must\\s+not\\s+have|no(?:\\s+known)?|without|excluding(?:\\s+known)?)\\s+(?:an?\\s+)?${genePat}(?:\\s+mutation)?|${genePat}\\s+(?:mutation\\s+)?(?:is\\s+)?(?:not\\s+permitted|excluded))\\b`,
           'i',
         );
-        if (wildTypeOrNegRe.test(inclusionText)) return true;
+        if (negRe.test(inclusionText)) return true;
+        if (allele) {
+          const alleleEsc = escapeRe(allele);
+          const alleleNegRe = new RegExp(
+            `\\b(?:${alleleEsc}\\s*(?:not\\s+permitted|excluded|negative)|(?:without|excluding|no)\\s+${alleleEsc})\\b`,
+            'i',
+          );
+          if (alleleNegRe.test(inclusionText)) return true;
+          // L858R is Exon 21 -> incompatible with "Exon 19 only" / "Exon 19 deletion only"!
+          if (allele === 'l858r' && /\bexon\s*19(?:\s+deletion|\s+del)?\s+only\b/i.test(inclusionText)) return true;
+        }
+        // Quantitative threshold range mismatch (e.g. patient PD-L1 >= 50% vs trial "PD-L1 TPS 1-49%" or "PD-L1 < 50%")
+        if (minPct !== undefined) {
+          const rangeCapRe = new RegExp(`${genePat}[^\\n.;]{0,24}?(?:(?:\\d{1,3})\\s*(?:-|–|to)\\s*(\\d{1,3})|<\\s*(\\d{1,3}))\\s*%`, 'i');
+          const m = inclusionText.match(rangeCapRe);
+          const upperBound = m ? Number(m[1] ?? m[2]) : undefined;
+          if (upperBound !== undefined && upperBound < minPct) return true;
+        }
         if (exclusionText.length > 0) {
-          if (new RegExp(`\\b${fullEsc}\\b`, 'i').test(exclusionText)) return true;
+          if (new RegExp(`\\b${fullPat}\\b`, 'i').test(exclusionText)) return true;
           if (allele && new RegExp(`\\b${escapeRe(allele)}\\b`, 'i').test(exclusionText)) return true;
-          if (gene.length >= 3 && new RegExp(`\\b${geneEsc}\\b`, 'i').test(exclusionText)) return true;
+          if (gene.length >= 3 && new RegExp(`\\b${genePat}\\b`, 'i').test(exclusionText)) return true;
         }
         return false;
       });
 
-      // Positive match requires specific biomarker/allele OR explicit positive/mutation statement (NEVER bare gene root!)
+      // Positive match requires specific biomarker/allele OR explicit positive/mutation statement (NEVER bare gene/l1!)
       const biomarkerHit =
         !biomarkerExcluded &&
         parsedBiomarkers.some(({ full, gene, allele }) => {
           const fullPattern = full.split(/[\s-]+/).map(escapeRe).join('[\\s\\-_]+');
-          if (new RegExp(`\\b${fullPattern}\\b`, 'i').test(inclusionText)) return true;
+          if (allele && new RegExp(`\\b${fullPattern}\\b`, 'i').test(inclusionText)) return true;
           if (allele && new RegExp(`\\b${escapeRe(allele)}\\b`, 'i').test(inclusionText)) return true;
+          const genePat = gene.split(/[\s-]+/).map(escapeRe).join('[\\s\\-_]?');
           if (
             gene.length >= 3 &&
-            new RegExp(`\\b${escapeRe(gene)}\\s*(?:[- ]?(?:positive|mutated|mutation|sensitizing|\\+))`, 'i').test(
+            new RegExp(`\\b${genePat}\\s*(?:[- ]?(?:positive|mutated|mutation|sensitizing|>=\\s*\\d+%|≥\\s*\\d+%|\\+))`, 'i').test(
               inclusionText,
             )
           ) {
@@ -244,7 +272,7 @@ export class SlyDataVault {
   }
 
   private buildTokenRegex(token: string): RegExp {
-    const clean = token.trim();
+    const clean = token.normalize('NFKC').trim();
     // Currency/comma-formatted integer support (e.g. "1800" matches "$1,800", "1,800", "1800", NOT "21800")
     if (/^\d{4,}$/.test(clean)) {
       const withCommas = clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -252,24 +280,33 @@ export class SlyDataVault {
       const escComma = withCommas.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return new RegExp(`(?<![A-Za-z0-9])(?:\\$?\\s*(?:${escComma}|${escPlain})(?:\\.00)?)(?![A-Za-z0-9])`, 'gi');
     }
+    // Single-word alphabetic secrets >= 6 chars (e.g. "Carboplatin"): also catch hyphenated splits like "Carbo-platin"
+    if (/^[A-Za-z]{6,}$/.test(clean)) {
+      const hyphenFlex = clean
+        .split('')
+        .map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('[-]?');
+      return new RegExp(`(?<![A-Za-z0-9])${hyphenFlex}(?![A-Za-z0-9])`, 'gi');
+    }
     const parts = clean
-      .split(/[\s\-_>=<:%/]+/)
+      .split(/[\s\-_>=<≥≤:%/]+/)
       .filter(Boolean)
       .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     if (parts.length === 0) return /(?!)/;
-    const body = parts.join('[\\s\\-_>=<:%/]*');
+    const body = parts.join('[\\s\\-_>=<≥≤:%/]*');
     const startsWord = /^[A-Za-z0-9]/.test(clean);
     const endsWord = /[A-Za-z0-9]$/.test(clean);
     return new RegExp(`${startsWord ? '(?<![A-Za-z0-9])' : ''}${body}${endsWord ? '(?![A-Za-z0-9])' : ''}`, 'gi');
   }
 
   /**
-   * Strips zero-width/bidi obfuscation chars and scrubs ALL sly_data secrets with whole-token boundaries,
-   * currency/comma normalization ("$1,800"), and standalone mutation alleles ("L858R", "T790M", "V600E").
+   * Normalizes NFKC (catches full-width "ＥＧＦＲ-Ｌ８５８Ｒ"), strips zero-width/soft-hyphen/bidi chars,
+   * catches hyphenated splits ("Carbo-platin"), currency ("$1,800"), and standalone alleles ("L858R").
    */
   scrubOutboundText(text: string): { scrubbed: string; redactedKeys: string[] } {
-    // Strip zero-width & bidi Unicode characters BEFORE scanning so "EGFR\u200bL858R" cannot evade!
-    let scrubbed = text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '');
+    let scrubbed = text
+      .normalize('NFKC')
+      .replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '');
     const redactedSet = new Set<string>();
 
     for (const entry of this.entries.values()) {

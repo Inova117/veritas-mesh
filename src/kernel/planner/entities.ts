@@ -12,8 +12,8 @@ function cleanCityToken(raw: string): string {
 
 // Specific subtypes ALWAYS come before general disease categories so we NEVER swap diseases!
 const KNOWN_CONDITIONS: Array<[RegExp, string]> = [
-  [/\b(non-small cell lung cancer|nsclc)\b/i, 'non-small cell lung cancer'],
-  [/\bsmall cell lung cancer\b/i, 'small cell lung cancer'],
+  [/\b(non[- ]small[- ]cell lung cancer|nsclc)\b/i, 'non-small cell lung cancer'],
+  [/\b(small[- ]cell lung cancer|sclc)\b/i, 'small cell lung cancer'],
   [/\blung cancer\b/i, 'non-small cell lung cancer'],
   [/\bher2[- ]?positive\s+breast\s+cancer\b/i, 'HER2-positive breast cancer'],
   [/\bher2[- ]?negative\s+breast\s+cancer\b/i, 'HER2-negative breast cancer'],
@@ -22,10 +22,13 @@ const KNOWN_CONDITIONS: Array<[RegExp, string]> = [
   [/\btype\s*2\s*diabetes\b/i, 'type 2 diabetes'],
   [/\btype\s*1\s*diabetes\b/i, 'type 1 diabetes'],
   [/\bdiabetes\b/i, 'diabetes'],
+  [/\b(chronic myeloid leukemia|cml)\b/i, 'chronic myeloid leukemia'],
   [/\b(chronic lymphocytic leukemia|cll)\b/i, 'chronic lymphocytic leukemia'],
   [/\b(acute myeloid leukemia|aml)\b/i, 'acute myeloid leukemia'],
   [/\bleukemia\b/i, 'leukemia'],
-  [/\b(glioblastoma|brain tumor)\b/i, 'glioblastoma'],
+  [/\bpediatric brain tumor\b/i, 'pediatric brain tumor'],
+  [/\bglioblastoma\b/i, 'glioblastoma'],
+  [/\bbrain tumor\b/i, 'brain tumor'],
   [/\bmelanoma\b/i, 'melanoma'],
   [/\balzheimer(?:'s)?(?:\s+disease)?\b/i, 'alzheimer disease'],
   [/\bpancreatic cancer\b/i, 'pancreatic cancer'],
@@ -45,8 +48,9 @@ const KNOWN_DRUGS: Array<[RegExp, string]> = [
 const MEDICAL_CONDITION_VOCAB_RE =
   /\b(cancer|carcinoma|sarcoma|lymphoma|leukemia|myeloma|melanoma|glioma|tumor|tumour|neoplasm|disease|syndrome|disorder|diabetes|asthma|arthritis|fibrosis|sclerosis|hepatitis|infection|anemia|epilepsy|parkinson|alzheimer|dementia|lupus|colitis|crohn|psoriasis|cardiomyopathy|heart\s+failure|renal|kidney|liver|pulmonary|neuropathy|depression|schizophrenia|autism|obesity|hypertension|stroke|sepsis|covid|hiv|aids|malaria|tuberculosis|migraine|osteoporosis|cirrhosis)\b|[a-z]{4,}(?:osis|itis|oma|pathy|emia)\b/i;
 
+// Require genuine travel/transit context — NEVER match ML verbs like "Train a model from Scratch to Production"!
 const TRAVEL_CONTEXT_RE =
-  /\b(fly|flying|flight|train|rail|route|trip|travel|commute|transit|co2|carbon|emissions|eco[- ]?transit|distance|itinerary|journey)\b/i;
+  /\b(fly|flying|flight|by\s+train|take\s+a?\s*train|train\s+(?:ticket|route|trip|journey|from|to|vs)|high[- ]speed\s+rail|rail|route|trip|travel|commute|transit|co2|carbon|emissions|eco[- ]?transit|distance|itinerary|journey)\b/i;
 
 const SOFTWARE_POLICY_CONTEXT_RE =
   /\b(spdx|open[- ]source|software|package|repo|repository|codebase|model\s+weights?|llm|workload|compute|gpu|cluster|cloud\s+compute|ai\s+act|data\s+residency|license\s+audit|audit\s+.*license)\b/i;
@@ -105,15 +109,17 @@ export function extractMissionEntities(goal: string, peers: DiscoveredPeer[]): E
     }
   }
 
-  // Parse BOTH "200h H100" AND "200 GPU hours" / "200 compute hours" cleanly!
+  // Parse BOTH "200h H100" AND comma-formatted "1,200 GPU hours" cleanly!
   const hasExplicitGpuContext =
     /\b(gpu|h100|a100|l40s|mi300x|compute\s+cluster|gpu\s+hours?|cloud\s+compute|cloud\s+gpu|inference\s+cluster)\b/i.test(
       goal,
     );
-  const gpuMatch = goal.match(/\b(\d{1,4})\s*(?:(?:gpu|h100|a100|l40s|mi300x|compute)\s+)?(?:h|hr|hrs|hours?)\b/i);
+  const gpuMatch = goal.match(
+    /\b(\d{1,3}(?:,\d{3})+|\d{1,5})\s*(?:(?:gpu|h100|a100|l40s|mi300x|compute)\s+)?(?:h|hr|hrs|hours?)\b/i,
+  );
   const gpuHours =
     gpuMatch && (hasExplicitGpuContext || /\b(compute|gpu|cluster|h100|a100|l40s|mi300x)\b/i.test(goal))
-      ? Number(gpuMatch[1])
+      ? Number(gpuMatch[1].replace(/,/g, ''))
       : undefined;
 
   const skuMatch = goal.match(/\b(H100|A100|L40S|MI300X)\b/i);

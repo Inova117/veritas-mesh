@@ -7,6 +7,7 @@ export interface ClinicalStudySummary {
   phases: string[];
   sponsor: string;
   min_age: string;
+  maximum_age?: string;
   eligibility_criteria: string;
   locations: string[];
 }
@@ -28,7 +29,18 @@ export async function searchClinicalTrialsLive(params: {
   provenance_url: string;
   error?: string;
 }> {
-  const condition = (params.condition || 'non-small cell lung cancer').trim();
+  const condition = (params.condition ?? '').trim();
+  if (!condition) {
+    return {
+      condition_queried: '',
+      phi_transmitted: false,
+      recruiting_studies_count: 0,
+      studies: [],
+      data_source: 'upstream_unavailable',
+      provenance_url: 'https://clinicaltrials.gov/api/v2/studies',
+      error: 'missing_required_parameter: condition is required for clinical.search_trials.',
+    };
+  }
   const pageSize = Math.min(8, Math.max(1, Number(params.pageSize) || 5));
   const url = `https://clinicaltrials.gov/api/v2/studies?query.cond=${encodeURIComponent(condition)}&filter.overallStatus=RECRUITING&pageSize=${pageSize}`;
 
@@ -40,7 +52,7 @@ export async function searchClinicalTrialsLive(params: {
           statusModule?: { overallStatus?: string };
           designModule?: { phases?: string[] };
           sponsorCollaboratorsModule?: { leadSponsor?: { name?: string } };
-          eligibilityModule?: { eligibilityCriteria?: string; minimumAge?: string };
+          eligibilityModule?: { eligibilityCriteria?: string; minimumAge?: string; maximumAge?: string };
           contactsLocationsModule?: { locations?: Array<{ city?: string; country?: string }> };
         };
       }>;
@@ -55,7 +67,8 @@ export async function searchClinicalTrialsLive(params: {
         phases: p.designModule?.phases ?? ['PHASE2'],
         sponsor: p.sponsorCollaboratorsModule?.leadSponsor?.name ?? 'Academic Research Center',
         min_age: p.eligibilityModule?.minimumAge ?? '18 Years',
-        eligibility_criteria: String(p.eligibilityModule?.eligibilityCriteria ?? '').slice(0, 800),
+        maximum_age: p.eligibilityModule?.maximumAge,
+        eligibility_criteria: String(p.eligibilityModule?.eligibilityCriteria ?? '').slice(0, 6000),
         locations: (p.contactsLocationsModule?.locations ?? [])
           .slice(0, 3)
           .map((l) => [l.city, l.country].filter(Boolean).join(', '))
@@ -98,7 +111,19 @@ export async function checkOpenFdaDrugSafetyLive(drugName: string): Promise<{
   provenance_url: string;
   error?: string;
 }> {
-  const cleanDrug = (drugName || 'osimertinib').trim().toLowerCase();
+  const cleanDrug = (drugName ?? '').trim().toLowerCase();
+  if (!cleanDrug) {
+    return {
+      drug_name: '',
+      brand_names: [],
+      boxed_warning: '',
+      safety_summary: '',
+      contraindications: '',
+      data_source: 'upstream_unavailable',
+      provenance_url: 'https://api.fda.gov/drug/label.json',
+      error: 'missing_required_parameter: drug_name is required for clinical.check_drug_safety.',
+    };
+  }
   const url = `https://api.fda.gov/drug/label.json?search=openfda.generic_name:${encodeURIComponent(cleanDrug)}&limit=1`;
 
   try {

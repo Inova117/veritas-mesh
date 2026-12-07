@@ -72,7 +72,11 @@ export async function optimizeMultiRegionCompute(params: {
   regionHint?: string;
   skuHint?: string;
 }) {
-  const gpuHours = Math.max(1, Math.min(10_000, Number(params.gpuHours) || 120));
+  const parsedHours = Number(params.gpuHours);
+  if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
+    throw new Error('missing_required_parameter: gpuHours must be a positive number.');
+  }
+  const gpuHours = Math.max(1, Math.min(100_000, parsedHours));
   const skuKey =
     Object.keys(GPU_SKUS).find((k) =>
       (params.skuHint ?? '').toUpperCase().includes(k.split('-')[0]),

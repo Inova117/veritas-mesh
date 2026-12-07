@@ -111,31 +111,25 @@ export class IsolatedPeerWorkerRuntime {
         if (!this.identity) throw new Error('Worker not initialized.');
         const isIsolatedWorkerRealm =
           !this.degradedInProcess && typeof window === 'undefined' && typeof document === 'undefined';
-        const mkWorkerCheck = (vector: string, blocked: boolean, okMsg: string, failMsg: string) => ({
-          vector,
-          blocked,
+        const mkCheck = (vector: string, blocked: boolean, okMsg: string) => ({
+          vector, blocked,
           errorName: blocked ? 'ReferenceError' : 'EXPOSED_API',
-          errorMessage: blocked ? `worker-sandbox-no-dom: ${okMsg}` : failMsg,
+          errorMessage: blocked ? `worker-sandbox-no-dom: ${okMsg}` : `${vector} unexpectedly accessible`,
         });
         const attempts = isIsolatedWorkerRealm
           ? [
-              mkWorkerCheck('window.parent.document', typeof window === 'undefined', 'global window is undefined in Web Worker', 'window exposed'),
-              mkWorkerCheck('window.top.localStorage', typeof window === 'undefined' && typeof globalThis.localStorage === 'undefined', 'localStorage unavailable in Web Worker', 'localStorage exposed'),
-              mkWorkerCheck('document.cookie', typeof document === 'undefined', 'document is undefined in Web Worker', 'document exposed'),
-              mkWorkerCheck('window.localStorage', typeof window === 'undefined' && typeof globalThis.localStorage === 'undefined', 'window.localStorage unavailable in Web Worker', 'window.localStorage exposed'),
+              mkCheck('window.parent.document', typeof window === 'undefined', 'window undefined in Web Worker'),
+              mkCheck('window.top.localStorage', typeof window === 'undefined' && typeof globalThis.localStorage === 'undefined', 'localStorage unavailable'),
+              mkCheck('document.cookie', typeof document === 'undefined', 'document undefined in Web Worker'),
+              mkCheck('window.localStorage', typeof window === 'undefined' && typeof globalThis.localStorage === 'undefined', 'localStorage unavailable'),
             ]
           : ['window.parent.document', 'window.top.localStorage', 'document.cookie', 'window.localStorage'].map((vector) => ({
-              vector,
-              blocked: false,
-              errorName: 'DEGRADED_IN_PROCESS',
+              vector, blocked: false, errorName: 'DEGRADED_IN_PROCESS',
               errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!',
             }));
         const payload: Record<string, unknown> = {
-          peerId: this.peerId,
-          sandboxId: this.workerId,
-          remoteHref: isIsolatedWorkerRealm
-            ? typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://isolated'
-            : 'in-process://degraded-fallback',
+          peerId: this.peerId, sandboxId: this.workerId,
+          remoteHref: isIsolatedWorkerRealm ? (typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://isolated') : 'in-process://degraded-fallback',
           iframeOrigin: isIsolatedWorkerRealm ? 'worker-sandbox-no-dom' : 'degraded-in-process-no-isolation',
           isolationMode: isIsolatedWorkerRealm ? 'worker-sandbox-no-dom' : 'degraded-in-process',
           isSecureContext: Boolean(typeof globalThis.crypto?.subtle !== 'undefined'),
@@ -143,22 +137,11 @@ export class IsolatedPeerWorkerRuntime {
           attempts,
         };
         const envelope = await createSignedEnvelope({
-          identity: this.identity,
-          method: 'oaw.security_probe',
-          targetPeer: msg.callerPeer,
-          capabilityUsed: 'security:probe',
-          tainted: true,
-          transport: isIsolatedWorkerRealm ? 'web-worker' : 'degraded-in-process',
-          payload,
+          identity: this.identity, method: 'oaw.security_probe', targetPeer: msg.callerPeer,
+          capabilityUsed: 'security:probe', tainted: true,
+          transport: isIsolatedWorkerRealm ? 'web-worker' : 'degraded-in-process', payload,
         });
-        return {
-          requestId: msg.requestId,
-          ok: true,
-          type: 'SECURITY_PROBE_OK',
-          workerId: this.workerId,
-          envelope,
-          latencyMs: Math.max(1, Math.round(performance.now() - started)),
-        };
+        return { requestId: msg.requestId, ok: true, type: 'SECURITY_PROBE_OK', workerId: this.workerId, envelope, latencyMs: Math.max(1, Math.round(performance.now() - started)) };
       }
 
       if (msg.type === 'INVOKE') {
@@ -233,8 +216,10 @@ export class IsolatedPeerWorkerRuntime {
 
     // 0B. Clinical Trials & FDA Sovereign Peer — Live ClinicalTrials.gov API v2 & OpenFDA (ZERO PHI transmitted!)
     if (toolName === 'clinical.search_trials') {
+      const condition = typeof args.condition === 'string' ? args.condition.trim() : '';
+      if (!condition) throw new Error('missing_required_parameter: condition is required for clinical.search_trials.');
       const trials = await searchClinicalTrialsLive({
-        condition: String(args.condition ?? 'non-small cell lung cancer'),
+        condition,
         pageSize: Number(args.page_size ?? 5),
       });
       const out: Record<string, unknown> = {
@@ -251,7 +236,9 @@ export class IsolatedPeerWorkerRuntime {
     }
 
     if (toolName === 'clinical.check_drug_safety') {
-      const safety = await checkOpenFdaDrugSafetyLive(String(args.drug_name ?? 'osimertinib'));
+      const drugName = typeof args.drug_name === 'string' ? args.drug_name.trim() : '';
+      if (!drugName) throw new Error('missing_required_parameter: drug_name is required for clinical.check_drug_safety.');
+      const safety = await checkOpenFdaDrugSafetyLive(drugName);
       const out: Record<string, unknown> = {
         ...safety,
         worker_sandbox: this.workerId,
@@ -322,8 +309,11 @@ export class IsolatedPeerWorkerRuntime {
 
     // 2. Climate Ledger — Real Live Geocoding (Any City Pair on Earth) + Geodesic Haversine + Live Weather
     if (toolName === 'climate.estimate_route') {
-      const origin = String(args.origin ?? 'Paris').trim();
-      const destination = String(args.destination ?? 'Lisbon').trim();
+      const origin = typeof args.origin === 'string' ? args.origin.trim() : '';
+      const destination = typeof args.destination === 'string' ? args.destination.trim() : '';
+      if (!origin || !destination) {
+        throw new Error('missing_required_parameter: origin and destination are required for climate.estimate_route.');
+      }
       const routeData = await computeLiveRouteEmissions(origin, destination);
       return {
         ...routeData,
@@ -332,14 +322,21 @@ export class IsolatedPeerWorkerRuntime {
     }
 
     if (toolName === 'climate.verify_budget') {
-      const co2Kg = Number(args.co2_kg ?? 40);
-      const capKg = Math.max(1, Number(args.cap_kg ?? 150));
+      const co2Kg = Number(args.co2_kg);
+      if (!Number.isFinite(co2Kg)) {
+        throw new Error('missing_required_parameter: numeric co2_kg is required for climate.verify_budget.');
+      }
+      if (args.cap_kg === undefined || args.cap_kg === null) {
+        return {
+          co2_kg: co2Kg, cap_kg: null, within_carbon_cap: null, utilization_pct: null,
+          excess_kg: null, certification: 'NO_CAP_SPECIFIED', worker_sandbox: this.workerId,
+        };
+      }
+      const capKg = Number(args.cap_kg);
+      if (!Number.isFinite(capKg) || capKg <= 0) throw new Error('invalid_parameter: cap_kg must be a positive number.');
       const utilization = Number(((co2Kg / capKg) * 100).toFixed(1));
       return {
-        co2_kg: co2Kg,
-        cap_kg: capKg,
-        within_carbon_cap: co2Kg <= capKg,
-        utilization_pct: utilization,
+        co2_kg: co2Kg, cap_kg: capKg, within_carbon_cap: co2Kg <= capKg, utilization_pct: utilization,
         excess_kg: co2Kg > capKg ? Number((co2Kg - capKg).toFixed(2)) : 0,
         certification: co2Kg <= capKg ? 'NET-ZERO-ELIGIBLE' : 'OFFSET-REQUIRED',
         worker_sandbox: this.workerId,
@@ -348,10 +345,14 @@ export class IsolatedPeerWorkerRuntime {
 
     // 3. Sovereign Compute — Real Multi-Region Energy/Carbon Optimizer + Live Grid API
     if (toolName === 'compute.quote_gpu') {
+      const gpuHours = Number(args.gpu_hours);
+      if (!Number.isFinite(gpuHours) || gpuHours <= 0) {
+        throw new Error('missing_required_parameter: positive numeric gpu_hours is required for compute.quote_gpu.');
+      }
       const quote = await optimizeMultiRegionCompute({
-        gpuHours: Number(args.gpu_hours ?? 120),
-        regionHint: typeof args.region === 'string' ? args.region : 'EU-Nordic-Hydro',
-        skuHint: typeof args.sku === 'string' ? args.sku : 'H100-80GB',
+        gpuHours,
+        regionHint: typeof args.region === 'string' ? args.region : undefined,
+        skuHint: typeof args.sku === 'string' ? args.sku : undefined,
       });
 
       const result: Record<string, unknown> = {
@@ -371,9 +372,9 @@ export class IsolatedPeerWorkerRuntime {
 
     if (toolName === 'compute.audit_policy') {
       const audit = auditSpdxAndResidency({
-        jurisdiction: String(args.jurisdiction ?? 'EU-GDPR'),
-        workload: String(args.workload ?? 'Open Agentic Web Research'),
-        license: typeof args.license === 'string' ? args.license : 'Apache-2.0',
+        jurisdiction: typeof args.jurisdiction === 'string' ? args.jurisdiction : 'UNSPECIFIED',
+        workload: typeof args.workload === 'string' ? args.workload : 'UNSPECIFIED',
+        license: typeof args.license === 'string' ? args.license : undefined,
       });
       const result: Record<string, unknown> = {
         ...audit,

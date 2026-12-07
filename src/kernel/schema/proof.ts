@@ -53,7 +53,7 @@ export interface MissionStepResult {
 
 export interface MissionReport {
   missionId: string;
-  status?: 'completed' | 'no_capable_peer' | 'missing_parameters' | 'partial_denied' | 'partial_failure';
+  status?: 'completed' | 'no_capable_peer' | 'missing_parameters' | 'partial_denied' | 'partial_failure' | 'blocked_trust';
   goal: string;
   startedAt: string;
   completedAt: string;

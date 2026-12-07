@@ -360,7 +360,18 @@ export async function runMissionCore(ctx: MissionExecutorContext, input: RunMiss
   ctx.setActivePacket(undefined);
 
   const anyFailed = steps.some((s) => s.status === 'error' || s.status === 'upstream_unavailable');
-  const missionStatus: MissionReport['status'] = anyFailed ? 'partial_failure' : anyDenied ? 'partial_denied' : 'completed';
+  const dataSteps = steps.filter((s) => s.toolName !== 'nanda.resolve_agent_facts');
+  const anySkippedDep = dataSteps.some((s) => s.status === 'skipped_dependency');
+  const anyVerifiedData = dataSteps.some((s) => s.status === 'verified');
+  const missionStatus: MissionReport['status'] = anyFailed
+    ? 'partial_failure'
+    : anyDenied
+      ? 'partial_denied'
+      : anySkippedDep && !anyVerifiedData
+        ? 'blocked_trust'
+        : anySkippedDep
+          ? 'partial_failure'
+          : 'completed';
 
   return {
     missionId, status: missionStatus, goal: safeGoal, startedAt, completedAt: new Date().toISOString(),

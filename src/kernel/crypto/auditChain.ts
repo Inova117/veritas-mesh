@@ -87,18 +87,47 @@ export async function verifyAuditEventsList(
 
 export class AuditChain {
   private events: AuditEvent[] = [];
+  private genesisHash = GENESIS_HASH;
+  private readonly maxEvents: number;
   private appendQueue: Promise<unknown> = Promise.resolve();
+  private onAppend?: (events: AuditEvent[]) => void;
+
+  constructor(options?: { maxEvents?: number; onAppend?: (events: AuditEvent[]) => void }) {
+    this.maxEvents = Math.max(50, options?.maxEvents ?? 500);
+    this.onAppend = options?.onAppend;
+  }
+
+  setOnAppend(callback?: (events: AuditEvent[]) => void): void {
+    this.onAppend = callback;
+  }
 
   getEvents(): AuditEvent[] {
     return [...this.events];
   }
 
+  getGenesisHash(): string {
+    return this.genesisHash;
+  }
+
   getHeadHash(): string {
-    return this.events.length > 0 ? this.events[this.events.length - 1].eventHash : GENESIS_HASH;
+    return this.events.length > 0 ? this.events[this.events.length - 1].eventHash : this.genesisHash;
   }
 
   clear(): void {
     this.events = [];
+    this.genesisHash = GENESIS_HASH;
+  }
+
+  async hydrate(persistedEvents: AuditEvent[], genesisHash = GENESIS_HASH): Promise<boolean> {
+    if (persistedEvents.length === 0) return false;
+    const check = await verifyAuditEventsList(persistedEvents, genesisHash);
+    if (!check.valid) return false;
+    this.genesisHash = genesisHash;
+    this.events = persistedEvents.slice(-this.maxEvents);
+    if (this.events.length > 0) {
+      this.genesisHash = this.events[0].prevHash;
+    }
+    return true;
   }
 
   append(input: {
@@ -113,7 +142,7 @@ export class AuditChain {
     metadata?: Record<string, unknown>;
   }): Promise<AuditEvent> {
     const task = this.appendQueue.then(async () => {
-      const seq = this.events.length + 1;
+      const seq = this.events.length > 0 ? this.events[this.events.length - 1].seq + 1 : 1;
       const prevHash = this.getHeadHash();
       const id = `evt_${seq.toString().padStart(4, '0')}_${globalThis.crypto.randomUUID().slice(0, 6)}`;
       const timestamp = new Date().toISOString();
@@ -152,6 +181,12 @@ export class AuditChain {
       };
 
       this.events.push(event);
+      if (this.events.length > this.maxEvents) {
+        const overflow = this.events.length - this.maxEvents;
+        this.events.splice(0, overflow);
+        this.genesisHash = this.events[0].prevHash;
+      }
+      this.onAppend?.([...this.events]);
       return event;
     });
     this.appendQueue = task.catch(() => {});
@@ -159,6 +194,6 @@ export class AuditChain {
   }
 
   async verifyIntegrity() {
-    return verifyAuditEventsList(this.events, GENESIS_HASH);
+    return verifyAuditEventsList(this.events, this.genesisHash);
   }
 }

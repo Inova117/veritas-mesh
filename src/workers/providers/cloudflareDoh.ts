@@ -1,3 +1,4 @@
+import { BoundedLruMap } from '../../kernel/boundedCache';
 import { fetchJsonWithTimeout } from './fetchUtil';
 
 export interface DohResolutionResult {
@@ -11,7 +12,7 @@ export interface DohResolutionResult {
   sourceUrl: string;
 }
 
-const dohCache = new Map<string, DohResolutionResult>();
+const dohCache = new BoundedLruMap<string, DohResolutionResult>(128);
 
 /**
  * Resolve did:web domain over live Cloudflare DNS-over-HTTPS (CORS JSON, zero key).

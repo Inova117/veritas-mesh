@@ -1,3 +1,4 @@
+import { BoundedLruMap } from '../../kernel/boundedCache';
 import { fetchJsonWithTimeout } from './fetchUtil';
 
 export interface GeoLocation {
@@ -18,7 +19,7 @@ export interface LiveWeatherSnapshot {
   sourceUrl: string;
 }
 
-const geoCache = new Map<string, GeoLocation>();
+const geoCache = new BoundedLruMap<string, GeoLocation>(256);
 
 export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;

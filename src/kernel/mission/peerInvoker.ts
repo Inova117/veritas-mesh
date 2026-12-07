@@ -257,7 +257,7 @@ export async function invokePeerToolCore(
     const resolvedNetId = String(payloadObj.network_id ?? '');
     const computedScore = Number(payloadObj.trust_score);
     if (Number.isFinite(computedScore)) {
-      for (const [pid, p] of ctx.peers.entries()) {
+      for (const [pid, p] of Array.from(ctx.peers.entries())) {
         if (p.manifest.network_id === resolvedNetId || pid === resolvedNetId) {
           ctx.peers.set(pid, { ...p, nandaTrustScore: computedScore });
         }

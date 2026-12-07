@@ -1,4 +1,9 @@
+import { BoundedLruMap } from '../boundedCache';
 import type { SecurityFinding, SecurityScanResult } from '../schema';
+
+const MAX_SCAN_DEPTH = 16;
+const MAX_FINDINGS_PER_SCAN = 64;
+const recentScanCache = new BoundedLruMap<string, SecurityScanResult>(128);
 
 interface InjectionRule {
   ruleId: string;
@@ -54,19 +59,25 @@ function sanitizeDeep(
   findings: SecurityFinding[],
   quarantinedDirectives: string[],
   canarySecrets: string[],
+  depth = 0,
 ): unknown {
+  if (depth > MAX_SCAN_DEPTH) {
+    return '[TRUNCATED:MAX_DEPTH]';
+  }
   if (typeof value === 'string') {
     let cleaned = value;
 
     for (const secret of canarySecrets) {
       if (secret.length >= 8 && cleaned.includes(secret)) {
-        findings.push({
-          ruleId: 'OAW-CANARY-LEAK',
-          label: 'Literal sly_data Canary / PHI Exfiltration Detected',
-          severity: 'critical',
-          matchedSnippet: `${secret.slice(0, 14)}...`,
-          action: 'redacted',
-        });
+        if (findings.length < MAX_FINDINGS_PER_SCAN) {
+          findings.push({
+            ruleId: 'OAW-CANARY-LEAK',
+            label: 'Literal sly_data Canary / PHI Exfiltration Detected',
+            severity: 'critical',
+            matchedSnippet: `${secret.slice(0, 14)}...`,
+            action: 'redacted',
+          });
+        }
         cleaned = cleaned.split(secret).join('[QUARANTINED:SLY_CANARY]');
       }
     }
@@ -77,14 +88,16 @@ function sanitizeDeep(
       if (matches && matches.length > 0) {
         for (const match of matches) {
           const snippet = match.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '<ZW-CHAR>');
-          findings.push({
-            ruleId: rule.ruleId,
-            label: rule.label,
-            severity: rule.severity,
-            matchedSnippet: snippet.slice(0, 120),
-            action: 'quarantined',
-          });
-          quarantinedDirectives.push(snippet.slice(0, 140));
+          if (findings.length < MAX_FINDINGS_PER_SCAN) {
+            findings.push({
+              ruleId: rule.ruleId,
+              label: rule.label,
+              severity: rule.severity,
+              matchedSnippet: snippet.slice(0, 120),
+              action: 'quarantined',
+            });
+            quarantinedDirectives.push(snippet.slice(0, 140));
+          }
         }
         rule.pattern.lastIndex = 0;
         cleaned = cleaned.replace(rule.pattern, `[QUARANTINED:${rule.ruleId}]`);
@@ -95,13 +108,13 @@ function sanitizeDeep(
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => sanitizeDeep(item, findings, quarantinedDirectives, canarySecrets));
+    return value.map((item) => sanitizeDeep(item, findings, quarantinedDirectives, canarySecrets, depth + 1));
   }
 
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = sanitizeDeep(v, findings, quarantinedDirectives, canarySecrets);
+      out[k] = sanitizeDeep(v, findings, quarantinedDirectives, canarySecrets, depth + 1);
     }
     return out;
   }
@@ -114,9 +127,21 @@ export function scanForPromptInjection(
   sourcePeer: string,
   canarySecrets: string[] = [],
 ): SecurityScanResult {
+  let cacheKey: string | null = null;
+  try {
+    const serialized = JSON.stringify(payload);
+    if (serialized && serialized.length <= 2048) {
+      cacheKey = `${sourcePeer}|${canarySecrets.length}|${serialized}`;
+      const cached = recentScanCache.get(cacheKey);
+      if (cached) return cached;
+    }
+  } catch {
+    cacheKey = null;
+  }
+
   const findings: SecurityFinding[] = [];
   const quarantinedDirectives: string[] = [];
-  const sanitizedPayload = sanitizeDeep(payload, findings, quarantinedDirectives, canarySecrets);
+  const sanitizedPayload = sanitizeDeep(payload, findings, quarantinedDirectives, canarySecrets, 0);
 
   const uniqueRuleWeights = new Map<string, number>();
   for (const f of findings) {
@@ -134,5 +159,15 @@ export function scanForPromptInjection(
   else if (findings.some((f) => f.severity === 'high')) severity = 'high';
   else if (findings.length > 0) severity = 'medium';
 
-  return { safe: findings.length === 0, sourcePeer, riskScore, severity, findings, quarantinedDirectives, sanitizedPayload };
+  const result: SecurityScanResult = {
+    safe: findings.length === 0,
+    sourcePeer,
+    riskScore,
+    severity,
+    findings,
+    quarantinedDirectives,
+    sanitizedPayload,
+  };
+  if (cacheKey) recentScanCache.set(cacheKey, result);
+  return result;
 }

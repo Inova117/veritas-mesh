@@ -40,7 +40,7 @@ export function buildVerifiableProofBundle(params: {
     public_keys: params.publicKeys,
     envelopes,
     audit_chain: {
-      genesis_hash: GENESIS_HASH,
+      genesis_hash: params.auditEvents.length > 0 ? params.auditEvents[0].prevHash : GENESIS_HASH,
       head_hash:
         params.auditEvents.length > 0
           ? params.auditEvents[params.auditEvents.length - 1].eventHash

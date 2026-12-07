@@ -1,3 +1,4 @@
+import { auditExternalWwawOrigin, type WwawConformanceScorecard } from './wwawConformance';
 import { createSignedEnvelope, type AuditChain, type NodeCryptoIdentity } from './crypto';
 import type {
   AgentNetworkManifest,
@@ -30,6 +31,7 @@ export interface ExternalBridgeHost {
     origins?: Record<string, string>,
   ) => Promise<{ mounted: DiscoveredPeer[]; errors: string[] }>;
   runIframeSecurityProbe?: (peerId?: string) => Promise<CrossOriginSecurityProbeReport>;
+  resetCryptographicSession?: () => Promise<void>;
   getSnapshot: () => unknown;
   auditChain: AuditChain;
   slyVault: SlyDataVault;
@@ -213,6 +215,9 @@ export class ExternalAgentBridge {
       connectCrossOriginPeers: (origins?: Record<string, string>) =>
         this.host.connectCrossOriginPeers?.(origins),
       runIframeSecurityProbe: (peerId?: string) => this.host.runIframeSecurityProbe?.(peerId),
+      auditWwawConformance: (baseUrl: string, options?: { probeSandbox?: boolean }): Promise<WwawConformanceScorecard> =>
+        auditExternalWwawOrigin(baseUrl, options),
+      resetCryptographicSession: () => this.host.resetCryptographicSession?.(),
       getSnapshot: () => this.host.getSnapshot(),
     };
 

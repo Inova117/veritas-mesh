@@ -1,3 +1,4 @@
+import { BoundedLruMap } from '../boundedCache';
 import type { PeerExecutionTransport, SignedEnvelope } from '../schema';
 
 const encoder = new TextEncoder();
@@ -58,10 +59,15 @@ export async function computeJwkThumbprint(publicKeyJwk: JsonWebKey): Promise<st
   return (await sha256Hex(thumbprintInput)).slice(0, 24);
 }
 
-export async function generateNodeIdentity(nodeId: string, did: string): Promise<NodeCryptoIdentity> {
+export async function generateNodeIdentity(
+  nodeId: string,
+  did: string,
+  options?: { extractablePrivateKey?: boolean },
+): Promise<NodeCryptoIdentity> {
+  const extractable = options?.extractablePrivateKey ?? false;
   const keyPair = await globalThis.crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
+    extractable,
     ['sign', 'verify'],
   );
   const publicKeyJwk = await globalThis.crypto.subtle.exportKey('jwk', keyPair.publicKey);
@@ -206,11 +212,12 @@ export async function verifySignedEnvelope<T>(
 }
 
 export class ReplayGuard {
-  private seenNonces: Map<string, number> = new Map();
+  private seenNonces: BoundedLruMap<string, number>;
   private maxClockSkewMs: number;
 
-  constructor(maxClockSkewMs = 30_000) {
+  constructor(maxClockSkewMs = 30_000, maxTrackedNonces = 2048) {
     this.maxClockSkewMs = maxClockSkewMs;
+    this.seenNonces = new BoundedLruMap<string, number>(maxTrackedNonces);
   }
 
   validateAndRecord(

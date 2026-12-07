@@ -62,7 +62,7 @@ export class VeritasMeshRuntime {
   private interactiveHitl = true;
   private preferredTransport: PeerExecutionTransport = 'web-worker';
   private pendingCapabilityRequest: PendingCapabilityRequest | null = null;
-  private pendingCapabilityResolver: ((decision: CapabilityDecision) => void) | null = null;
+  private approvalQueue = new Map<string, { request: PendingCapabilityRequest; resolve: (decision: CapabilityDecision) => void }>();
   private customHitlHandler: HitlDecisionHandler | null = null;
   private lastMissionReport: MissionReport | null = null;
   private listeners = new Set<SnapshotListener>();
@@ -278,12 +278,16 @@ export class VeritasMeshRuntime {
     return peer;
   }
 
-  resolvePendingCapabilityRequest(decision: CapabilityDecision): void {
-    const resolver = this.pendingCapabilityResolver;
-    this.pendingCapabilityResolver = null;
-    this.pendingCapabilityRequest = null;
+  resolvePendingCapabilityRequest(decision: CapabilityDecision, requestId?: string): void {
+    const targetId = requestId ?? this.pendingCapabilityRequest?.requestId ?? this.approvalQueue.keys().next().value;
+    if (!targetId) return;
+    const entry = this.approvalQueue.get(targetId);
+    if (!entry) return;
+    this.approvalQueue.delete(targetId);
+    const nextEntry = this.approvalQueue.values().next().value;
+    this.pendingCapabilityRequest = nextEntry?.request ?? null;
     this.emit();
-    resolver?.(decision);
+    entry.resolve(decision);
   }
 
   private buildExecutorContext(): MissionExecutorContext {
@@ -299,9 +303,11 @@ export class VeritasMeshRuntime {
       requestCapabilityApproval: async (req) => {
         await this.auditChain.append({ category: 'CAPABILITY_ESCALATION', severity: 'warn', sourcePeer: req.peerId, targetPeer: 'human-operator', capability: req.capability, summary: `PAUSED: ${req.peerName} requested "${req.capability}" for ${req.toolName}.`, metadata: { argsPreview: req.argsPreview } });
         if (this.customHitlHandler) return this.customHitlHandler(req);
-        this.pendingCapabilityRequest = req;
-        this.emit();
-        return new Promise<CapabilityDecision>((resolve) => { this.pendingCapabilityResolver = resolve; });
+        return new Promise<CapabilityDecision>((resolve) => {
+          this.approvalQueue.set(req.requestId, { request: req, resolve });
+          if (!this.pendingCapabilityRequest) this.pendingCapabilityRequest = req;
+          this.emit();
+        });
       },
       emit: () => this.emit(),
     };
@@ -322,21 +328,23 @@ export class VeritasMeshRuntime {
   async discoverMcpServer(endpointUrl: string, defaultGrant = false): Promise<DiscoveredPeer> {
     const discovered = await discoverMcpStreamableHttpServer(endpointUrl);
     const peer = await mountPeerSandbox(this.getMountHost(), {
-      peerId: discovered.peerId,
-      manifestUrl: endpointUrl,
-      rawManifest: discovered.manifest,
-      originType: 'mcp-streamable-http',
-      trustTier: 'untrusted',
-      defaultGrant,
+      peerId: discovered.peerId, manifestUrl: endpointUrl, rawManifest: discovered.manifest,
+      originType: 'mcp-streamable-http', trustTier: 'untrusted', defaultGrant,
     });
     this.emit();
     return peer;
   }
 
-  getPinnedPublicKeys(): Record<string, JsonWebKey> {
+  getPinnedPublicKeys(options?: { includeDegradedTestKeys?: boolean }): Record<string, JsonWebKey> {
     const map: Record<string, JsonWebKey> = {};
     if (this.hostIdentity) map[this.hostIdentity.nodeId] = this.hostIdentity.publicKeyJwk;
-    for (const peer of this.peers.values()) map[peer.peerId] = peer.publicKeyJwk;
+    for (const peer of this.peers.values()) {
+      if (peer.keyTrustStatus === 'did-web-pinned' || peer.keyTrustStatus === 'hub-spawned-worker') {
+        map[peer.peerId] = peer.publicKeyJwk;
+      } else if (options?.includeDegradedTestKeys && peer.keyTrustStatus === 'degraded-in-process') {
+        map[peer.peerId] = peer.publicKeyJwk;
+      }
+    }
     return map;
   }
 

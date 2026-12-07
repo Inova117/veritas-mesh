@@ -6,7 +6,7 @@
   "description": "Federated green infrastructure peer combining live Open-Meteo global geocoding & Haversine DEFRA emissions with UK National Grid multi-region GPU optimization and SPDX license auditing.",
   "entry_agent": "green_infra_broker",
   "identity": {
-    "did": "did:web:api.carbonintensity.org.uk",
+    "did": "did:web:climate-peer.veritas-mesh.openagenticweb.org",
     "algorithm": "ECDSA-P256-SHA256",
     "key_id": "climate-compute-es256-2026"
   },

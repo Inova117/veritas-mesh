@@ -111,35 +111,37 @@ export class IsolatedPeerWorkerRuntime {
         if (!this.identity) throw new Error('Worker not initialized.');
         const isIsolatedWorkerRealm =
           !this.degradedInProcess && typeof window === 'undefined' && typeof document === 'undefined';
-        const payload: Record<string, unknown> = isIsolatedWorkerRealm
-          ? {
-              peerId: this.peerId,
-              sandboxId: this.workerId,
-              remoteHref: typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://isolated',
-              iframeOrigin: 'worker-no-dom',
-              isSecureContext: true,
-              allBlocked: true,
-              attempts: [
-                { vector: 'window.parent.document', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
-                { vector: 'window.top.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'window is not defined in Zero-DOM Web Worker' },
-                { vector: 'document.cookie', blocked: true, errorName: 'ReferenceError', errorMessage: 'document is not defined in Zero-DOM Web Worker' },
-                { vector: 'window.localStorage', blocked: true, errorName: 'ReferenceError', errorMessage: 'localStorage is unavailable in Zero-DOM Web Worker' },
-              ],
-            }
-          : {
-              peerId: this.peerId,
-              sandboxId: this.workerId,
-              remoteHref: 'in-process://degraded-fallback',
-              iframeOrigin: 'degraded-in-process-no-isolation',
-              isSecureContext: Boolean(typeof globalThis.crypto?.subtle !== 'undefined'),
-              allBlocked: false,
-              attempts: [
-                { vector: 'window.parent.document', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
-                { vector: 'window.top.localStorage', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
-                { vector: 'document.cookie', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
-                { vector: 'window.localStorage', blocked: false, errorName: 'DEGRADED_IN_PROCESS', errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!' },
-              ],
-            };
+        const mkWorkerCheck = (vector: string, blocked: boolean, okMsg: string, failMsg: string) => ({
+          vector,
+          blocked,
+          errorName: blocked ? 'ReferenceError' : 'EXPOSED_API',
+          errorMessage: blocked ? `worker-sandbox-no-dom: ${okMsg}` : failMsg,
+        });
+        const attempts = isIsolatedWorkerRealm
+          ? [
+              mkWorkerCheck('window.parent.document', typeof window === 'undefined', 'global window is undefined in Web Worker', 'window exposed'),
+              mkWorkerCheck('window.top.localStorage', typeof window === 'undefined' && typeof globalThis.localStorage === 'undefined', 'localStorage unavailable in Web Worker', 'localStorage exposed'),
+              mkWorkerCheck('document.cookie', typeof document === 'undefined', 'document is undefined in Web Worker', 'document exposed'),
+              mkWorkerCheck('window.localStorage', typeof window === 'undefined' && typeof globalThis.localStorage === 'undefined', 'window.localStorage unavailable in Web Worker', 'window.localStorage exposed'),
+            ]
+          : ['window.parent.document', 'window.top.localStorage', 'document.cookie', 'window.localStorage'].map((vector) => ({
+              vector,
+              blocked: false,
+              errorName: 'DEGRADED_IN_PROCESS',
+              errorMessage: 'Running in degraded-in-process fallback — shares host JS realm!',
+            }));
+        const payload: Record<string, unknown> = {
+          peerId: this.peerId,
+          sandboxId: this.workerId,
+          remoteHref: isIsolatedWorkerRealm
+            ? typeof self !== 'undefined' && 'location' in self ? String(self.location?.href ?? 'worker://isolated') : 'worker://isolated'
+            : 'in-process://degraded-fallback',
+          iframeOrigin: isIsolatedWorkerRealm ? 'worker-sandbox-no-dom' : 'degraded-in-process-no-isolation',
+          isolationMode: isIsolatedWorkerRealm ? 'worker-sandbox-no-dom' : 'degraded-in-process',
+          isSecureContext: Boolean(typeof globalThis.crypto?.subtle !== 'undefined'),
+          allBlocked: isIsolatedWorkerRealm && attempts.every((a) => a.blocked),
+          attempts,
+        };
         const envelope = await createSignedEnvelope({
           identity: this.identity,
           method: 'oaw.security_probe',
@@ -282,7 +284,7 @@ export class IsolatedPeerWorkerRuntime {
       return {
         network_id: targetNet,
         did: targetDid,
-        revocation_status: 'active',
+        revocation_status: 'unverified-static',
         trust_score: trustScore,
         trust_basis: didWebPinned ? 'verifiable-dns-and-did-web' : 'dns-only-unpinned-key',
         trust_score_breakdown: breakdown,

@@ -86,7 +86,7 @@ export interface ProofBundlePublicKey {
   did: string;
   thumbprint: string;
   publicKeyJwk: JsonWebKey;
-  keyTrustStatus?: 'did-web-pinned' | 'hub-non-extractable' | 'self-asserted-unpinned';
+  keyTrustStatus?: 'did-web-pinned' | 'hub-non-extractable' | 'hub-spawned-worker' | 'degraded-in-process' | 'self-asserted-unpinned';
 }
 
 export interface VerifiableProofBundle {

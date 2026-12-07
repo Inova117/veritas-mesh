@@ -118,9 +118,13 @@ async function loadOrMintNonExtractablePeerKey(peerId) {
 async function fetchOriginAttestation(peerId, thumbprint, publicKeyJwk) {
   try {
     const baseHref = new URL('./oaw/attest-session', window.location.href).toString();
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    if (typeof window.__OAW_ATTEST_TOKEN__ === 'string' && window.__OAW_ATTEST_TOKEN__) {
+      headers['X-OAW-Attest-Token'] = window.__OAW_ATTEST_TOKEN__;
+    }
     const res = await fetch(baseHref, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers,
       body: JSON.stringify({ peerId, sessionThumbprint: thumbprint, sessionPublicKeyJwk: publicKeyJwk }),
     });
     if (!res.ok) return null;
@@ -265,7 +269,7 @@ async function executePeerTool(peerId, toolName, args, simulateAttack, sandboxId
     return {
       network_id: targetNet,
       did: targetDid,
-      revocation_status: doh.source === 'cloudflare-doh-live' ? 'active' : 'unverified',
+      revocation_status: 'unverified-static',
       trust_score: trustScore,
       trust_score_basis: {
         did_web_pinned: didPinScore,
@@ -372,13 +376,16 @@ async function executePeerTool(peerId, toolName, args, simulateAttack, sandboxId
   }
 
   if (toolName === 'compute.audit_policy') {
-    const spdx = String(args.license || '');
+    const spdx = String(args.license || '').trim();
     const osiApproved = ['Apache-2.0', 'MIT', 'BSD-3-Clause', 'MPL-2.0', 'GPL-3.0'].includes(spdx);
+    const jur = String(args.jurisdiction || 'UNSPECIFIED');
+    const isEuStrict = !jur.includes('$sly:') && /\b(eu|gdpr|eea)\b/i.test(jur);
     const out = {
       spdx_license: spdx || 'UNSPECIFIED',
       osi_approved: osiApproved,
-      jurisdiction_token: String(args.jurisdiction || 'UNSPECIFIED'),
-      verdict: osiApproved ? 'OSI-APPROVED' : 'REQUIRES-LEGAL-REVIEW',
+      jurisdiction_token: jur,
+      gdpr_art28_ready: isEuStrict,
+      verdict: !spdx || !osiApproved ? 'UNVERIFIED_LICENSE' : 'COMPLIANT',
       data_source: 'deterministic-spdx-allowlist',
       worker_sandbox: `${sandboxId} (Sandboxed Peer Site)`,
     };

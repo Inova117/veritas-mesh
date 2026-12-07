@@ -6,7 +6,7 @@
   "description": "Federated sovereign biomedical discovery peer querying live ClinicalTrials.gov API v2 and OpenFDA drug safety labels without ever receiving raw patient PHI or genomic markers.",
   "entry_agent": "trial_scout",
   "identity": {
-    "did": "did:web:clinicaltrials.gov",
+    "did": "did:web:clinical-peer.veritas-mesh.openagenticweb.org",
     "algorithm": "ECDSA-P256-SHA256",
     "key_id": "clinical-trials-es256-2026"
   },

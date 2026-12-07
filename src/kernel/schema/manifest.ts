@@ -64,7 +64,7 @@ export interface DiscoveredPeer {
   status: 'online' | 'quarantined' | 'error';
   transport: PeerExecutionTransport;
   degradedFallback?: boolean;
-  keyTrustStatus?: 'did-web-pinned' | 'self-asserted-unpinned';
+  keyTrustStatus?: 'did-web-pinned' | 'hub-spawned-worker' | 'degraded-in-process' | 'self-asserted-unpinned';
   pinnedDidKeyThumbprint?: string;
   workerActive: boolean;
   workerId: string;

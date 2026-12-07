@@ -1,0 +1,22 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/did/v1",
+    "https://w3id.org/security/suites/jws-2020/v1"
+  ],
+  "id": "did:web:clinical-peer.veritas-mesh.openagenticweb.org",
+  "verificationMethod": [
+    {
+      "id": "did:web:clinical-peer.veritas-mesh.openagenticweb.org#origin-root-es256",
+      "type": "JsonWebKey2020",
+      "controller": "did:web:clinical-peer.veritas-mesh.openagenticweb.org",
+      "publicKeyJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "G1cJuf_-cjhtlOkstDaHiv_ASzoS4evcFx_sopGB5CM",
+        "y": "0QzzG8YKA0Ejj2km0UnNYL1MGxsFKQN0DZVl9E75lSg"
+      }
+    }
+  ],
+  "authentication": ["did:web:clinical-peer.veritas-mesh.openagenticweb.org#origin-root-es256"],
+  "assertionMethod": ["did:web:clinical-peer.veritas-mesh.openagenticweb.org#origin-root-es256"]
+}

@@ -164,9 +164,13 @@ async function generateAndVerifyCliProof() {
     eventHash,
   };
 
+  const smokeMission = { missionId: 'smoke-e2e', goal: 'Smoke E2E proof check', steps: [] };
+  const smokeEnvelopes = [envelope];
   const bundleSigMaterial = canonicalStringify({
     host_did: 'did:web:veritas-mesh.openagenticweb.org',
-    missionId: 'smoke-e2e',
+    missionId: smokeMission.missionId,
+    missionHash: await sha256Hex(canonicalStringify(smokeMission)),
+    envelopesHash: await sha256Hex(canonicalStringify(smokeEnvelopes)),
     genesis_hash: prevHash,
     head_hash: eventHash,
     merkle_root: eventHash,
@@ -185,7 +189,7 @@ async function generateAndVerifyCliProof() {
     protocol: 'oaw-veritas-mesh-v2',
     generated_at: timestamp,
     host_did: 'did:web:veritas-mesh.openagenticweb.org',
-    mission: { missionId: 'smoke-e2e', goal: 'Smoke E2E proof check', steps: [] },
+    mission: smokeMission,
     public_keys: {
       'veritas-mesh.hub': {
         peerId: 'veritas-mesh.hub',
@@ -194,7 +198,7 @@ async function generateAndVerifyCliProof() {
         publicKeyJwk,
       },
     },
-    envelopes: [envelope],
+    envelopes: smokeEnvelopes,
     audit_chain: { genesis_hash: prevHash, head_hash: eventHash, merkle_root: eventHash, events: [auditEvent] },
     hub_bundle_signature: {
       signerPeer: 'veritas-mesh.hub',

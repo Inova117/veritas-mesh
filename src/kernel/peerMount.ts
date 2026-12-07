@@ -108,6 +108,21 @@ export async function mountPeerSandbox(
     throw new Error(initRes.error ?? `Sandbox init failed for ${params.peerId}`);
   }
 
+  const keyTrustStatus: DiscoveredPeer['keyTrustStatus'] = transport.didWebPinned?.verified
+    ? 'did-web-pinned'
+    : degradedFallback
+      ? 'degraded-in-process'
+      : transport.transport === 'web-worker' && params.originType === 'builtin-federated'
+        ? 'hub-spawned-worker'
+        : 'self-asserted-unpinned';
+
+  // FAIL CLOSED: Never mount an unpinned external/remote peer as verified or default-granted!
+  const isUnpinnedRemote =
+    keyTrustStatus === 'self-asserted-unpinned' &&
+    (transport.transport === 'iframe-sandbox' || params.originType === 'external-url' || params.originType === 'mcp-streamable-http');
+  const effectiveTrustTier: DiscoveredPeer['trustTier'] = isUnpinnedRemote ? 'untrusted' : params.trustTier;
+  const effectiveDefaultGrant = isUnpinnedRemote ? false : Boolean(params.defaultGrant);
+
   host.transports.set(params.peerId, transport);
   const declaredCaps = Array.from(
     new Set([
@@ -119,15 +134,11 @@ export async function mountPeerSandbox(
   host.capabilityManager.registerPeerCapabilities(
     params.peerId,
     declaredCaps.length > 0 ? declaredCaps : [`${params.peerId}:invoke`],
-    Boolean(params.defaultGrant),
+    effectiveDefaultGrant,
   );
   if (!params.deferSignAll && host.hostIdentity) {
     await host.capabilityManager.signAll(host.hostIdentity);
   }
-
-  const keyTrustStatus: DiscoveredPeer['keyTrustStatus'] = transport.didWebPinned?.verified
-    ? 'did-web-pinned'
-    : 'self-asserted-unpinned';
 
   const peer: DiscoveredPeer = {
     peerId: params.peerId,
@@ -135,7 +146,7 @@ export async function mountPeerSandbox(
     manifestUrl: params.manifestUrl,
     siteUrl: params.siteUrl,
     originType: params.originType,
-    trustTier: params.trustTier,
+    trustTier: effectiveTrustTier,
     status: 'online',
     transport: transport.transport,
     degradedFallback,

@@ -219,36 +219,46 @@ async function main() {
     merkleOk = false;
     console.error('FAIL [CHAIN]: Declared head_hash does not match chain tip');
   }
-  if (merkleOk && bundle.audit_chain?.merkle_root && recomputedRoot !== bundle.audit_chain.merkle_root) {
+  if (!bundle.audit_chain?.merkle_root || typeof bundle.audit_chain.merkle_root !== 'string') {
+    merkleOk = false;
+    console.error('FAIL [MERKLE]: Missing mandatory audit_chain.merkle_root');
+  } else if (merkleOk && recomputedRoot !== bundle.audit_chain.merkle_root) {
     merkleOk = false;
     console.error('FAIL [MERKLE]: Declared binary merkle_root does not match recomputed root');
   }
   console.log(`${merkleOk ? 'PASS' : 'FAIL'} [3/5] SHA-256 Hash Chain & Binary Merkle Root (${events.length} events)`);
   if (!merkleOk) allPassed = false;
 
-  // 4. Verify Hub Bundle Signature (if present)
-  let hubSigOk = true;
-  if (bundle.hub_bundle_signature) {
+  // 4. Verify MANDATORY Hub Bundle Signature (commits mission + envelopes + merkle_root)
+  let hubSigOk = false;
+  if (!bundle.hub_bundle_signature?.signature || !bundle.hub_bundle_signature?.signerPeer) {
+    console.error('FAIL [HUB_SIG]: Missing mandatory hub_bundle_signature');
+  } else {
     const hubJwk =
       trustedKeys?.[bundle.hub_bundle_signature.signerPeer] ??
-      bundle.public_keys?.[bundle.hub_bundle_signature.signerPeer]?.publicKeyJwk;
+      (allowUnpinned ? bundle.public_keys?.[bundle.hub_bundle_signature.signerPeer]?.publicKeyJwk : undefined);
     if (!hubJwk) {
-      hubSigOk = false;
-      console.error('FAIL [HUB_SIG]: Missing Hub public key');
+      console.error('FAIL [HUB_SIG]: Missing externally pinned Hub public key');
     } else {
+      const missionHash = await sha256Hex(canonicalJson(bundle.mission));
+      const envelopesHash = await sha256Hex(canonicalJson(bundle.envelopes || []));
       const material = canonicalJson({
         host_did: bundle.host_did,
         missionId: bundle.mission?.missionId,
+        missionHash,
+        envelopesHash,
         genesis_hash: bundle.audit_chain?.genesis_hash,
         head_hash: bundle.audit_chain?.head_hash,
-        merkle_root: bundle.audit_chain?.merkle_root ?? recomputedRoot,
+        merkle_root: bundle.audit_chain?.merkle_root,
         envelopes_count: (bundle.envelopes || []).length,
       });
-      hubSigOk = await verifyEcdsa(hubJwk, material, bundle.hub_bundle_signature.signature);
-      if (!hubSigOk) console.error('FAIL [HUB_SIG]: Hub ES256 bundle signature invalid');
+      const recomputedPayloadHash = await sha256Hex(material);
+      const hashOk = recomputedPayloadHash === bundle.hub_bundle_signature.signedPayloadHash;
+      hubSigOk = hashOk && (await verifyEcdsa(hubJwk, material, bundle.hub_bundle_signature.signature));
+      if (!hubSigOk) console.error('FAIL [HUB_SIG]: Hub ES256 bundle signature invalid (mission, envelopes, or Merkle root tampered)');
     }
   }
-  console.log(`${hubSigOk ? 'PASS' : 'FAIL'} [4/5] Hub ECDSA P-256 Bundle Signature`);
+  console.log(`${hubSigOk ? 'PASS' : 'FAIL'} [4/5] Hub ECDSA P-256 Bundle Signature (Mission + Envelopes + Merkle)`);
   if (!hubSigOk) allPassed = false;
 
   // 5. sly_data Canary Boundary Check

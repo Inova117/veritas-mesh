@@ -275,10 +275,10 @@ export const ProofVerifierPanel: React.FC<ProofVerifierPanelProps> = ({
               <span>Offline Zero-Dependency Node.js CLI</span>
             </div>
             <p className="text-xs text-[#52525B]">
-              Verify any exported proof completely outside the browser using native Node WebCrypto:
+              Verify any exported proof completely outside the browser against externally pinned public keys:
             </p>
             <pre className="p-2.5 rounded-md bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-mono text-[#09090B] overflow-x-auto">
-              pnpm run verify-proof ./veritas-mesh-mission.oaw-proof.json
+              pnpm run verify-proof ./veritas-mesh-mission.oaw-proof.json --trusted-keys ./trusted-keys.json
             </pre>
           </div>
         </div>

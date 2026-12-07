@@ -47,21 +47,27 @@ export function collectProofBundlePublicKeys(
   return publicKeys;
 }
 
-export function buildBundleSignatureMaterial(bundle: {
+export async function buildBundleSignatureMaterial(bundle: {
   host_did: string;
-  missionId: string;
+  mission: MissionReport;
+  envelopes: SignedEnvelope[];
   genesis_hash: string;
   head_hash: string;
   merkle_root: string;
-  envelopes_count: number;
-}): string {
+}): Promise<string> {
+  const [missionHash, envelopesHash] = await Promise.all([
+    sha256Hex(canonicalJson(bundle.mission)),
+    sha256Hex(canonicalJson(bundle.envelopes)),
+  ]);
   return canonicalJson({
     host_did: bundle.host_did,
-    missionId: bundle.missionId,
+    missionId: bundle.mission.missionId,
+    missionHash,
+    envelopesHash,
     genesis_hash: bundle.genesis_hash,
     head_hash: bundle.head_hash,
     merkle_root: bundle.merkle_root,
-    envelopes_count: bundle.envelopes_count,
+    envelopes_count: bundle.envelopes.length,
   });
 }
 
@@ -91,13 +97,13 @@ export async function buildVerifiableProofBundle(params: {
 
   let hubBundleSignature: VerifiableProofBundle['hub_bundle_signature'];
   if (params.hostIdentity) {
-    const material = buildBundleSignatureMaterial({
+    const material = await buildBundleSignatureMaterial({
       host_did: params.hostDid,
-      missionId: params.mission.missionId,
+      mission: params.mission,
+      envelopes,
       genesis_hash: genesisHash,
       head_hash: headHash,
       merkle_root: merkleRoot,
-      envelopes_count: envelopes.length,
     });
     const signedPayloadHash = await sha256Hex(material);
     const signature = await signString(params.hostIdentity.privateKey, material);
@@ -247,52 +253,67 @@ export async function verifyProofBundle(
       : `Replay / TTL violation detected: ${replayFailureReason}`,
   });
 
-  // 3. Verify Signed SHA-256 Hash Chain + Binary Merkle Root + Hub Bundle Signature
+  // 3. Verify Signed SHA-256 Hash Chain + MANDATORY Binary Merkle Root + MANDATORY Hub Bundle Signature
   const chainRes = await verifyAuditEventsList(
     bundle.audit_chain?.events ?? [],
     bundle.audit_chain?.genesis_hash ?? GENESIS_HASH,
   );
   const headMatches = chainRes.valid && chainRes.headHash === bundle.audit_chain?.head_hash;
-  const merkleRootMatches =
-    !bundle.audit_chain?.merkle_root || chainRes.merkleRoot === bundle.audit_chain.merkle_root;
+  const declaredMerkleRoot =
+    typeof bundle.audit_chain?.merkle_root === 'string' && bundle.audit_chain.merkle_root.length === 64
+      ? bundle.audit_chain.merkle_root
+      : null;
+  const hasMerkleRoot = declaredMerkleRoot !== null;
+  const merkleRootMatches = hasMerkleRoot && chainRes.merkleRoot === declaredMerkleRoot;
 
-  let hubSigValid = true;
-  let hubSigDetail = '';
-  if (bundle.hub_bundle_signature) {
+  let hubSigValid = false;
+  let hubSigDetail = 'MISSING_HUB_BUNDLE_SIGNATURE: Proof bundle omits mandatory Hub ECDSA P-256 signature.';
+  if (bundle.hub_bundle_signature?.signature && bundle.hub_bundle_signature?.signerPeer) {
     const hubJwk =
       trustedMap?.[bundle.hub_bundle_signature.signerPeer] ??
-      bundle.public_keys?.[bundle.hub_bundle_signature.signerPeer]?.publicKeyJwk;
+      (options?.allowUnpinnedSelfContained
+        ? bundle.public_keys?.[bundle.hub_bundle_signature.signerPeer]?.publicKeyJwk
+        : undefined);
     if (!hubJwk) {
       hubSigValid = false;
-      hubSigDetail = 'Missing Hub public key for bundle signature.';
-    } else {
-      const material = buildBundleSignatureMaterial({
+      hubSigDetail = 'UNTRUSTED_HUB_SIGNER: Missing externally pinned Hub public key for bundle signature.';
+    } else if (declaredMerkleRoot) {
+      const material = await buildBundleSignatureMaterial({
         host_did: bundle.host_did,
-        missionId: bundle.mission.missionId,
+        mission: bundle.mission,
+        envelopes: bundle.envelopes ?? [],
         genesis_hash: bundle.audit_chain.genesis_hash,
         head_hash: bundle.audit_chain.head_hash,
-        merkle_root: bundle.audit_chain.merkle_root ?? chainRes.merkleRoot,
-        envelopes_count: (bundle.envelopes ?? []).length,
+        merkle_root: declaredMerkleRoot,
       });
-      hubSigValid = await verifyString(hubJwk, material, bundle.hub_bundle_signature.signature);
-      hubSigDetail = hubSigValid ? 'Hub ES256 bundle signature VALID.' : 'Hub ES256 bundle signature INVALID!';
+      const recomputedPayloadHash = await sha256Hex(material);
+      const hashMatches = recomputedPayloadHash === bundle.hub_bundle_signature.signedPayloadHash;
+      const sigOk = hashMatches && (await verifyString(hubJwk, material, bundle.hub_bundle_signature.signature));
+      hubSigValid = sigOk;
+      hubSigDetail = sigOk
+        ? 'Hub ES256 signature verified over mission, envelopes, and binary Merkle root.'
+        : 'HUB_BUNDLE_SIGNATURE_INVALID: Mission report, envelopes, or Merkle root tampered!';
+    } else {
+      hubSigDetail = 'MISSING_MERKLE_ROOT: Cannot verify Hub bundle signature without merkle_root.';
     }
   }
 
   const auditChainValid = headMatches && merkleRootMatches && hubSigValid;
   checks.push({
     id: 'merkle_audit_chain',
-    label: 'Signed SHA-256 Hash Chain & Binary Merkle Root',
+    label: 'Signed SHA-256 Hash Chain, Binary Merkle Root & Mission Integrity',
     passed: auditChainValid,
     details: auditChainValid
       ? `SHA-256 chain & binary Merkle root (${chainRes.merkleRoot.slice(0, 14)}…) verified across ${chainRes.checkedCount} events. ${hubSigDetail}`
       : chainRes.brokenAtSeq
         ? `TAMPER DETECTED at audit event #${chainRes.brokenAtSeq}! Hash chain broken.`
-        : !merkleRootMatches
-          ? 'Recomputed binary SHA-256 Merkle root does not match declared merkle_root.'
-          : !hubSigValid
-            ? hubSigDetail
-            : 'Declared head_hash does not match recomputed chain tip.',
+        : !hasMerkleRoot
+          ? 'MISSING_MERKLE_ROOT: Proof bundle omits mandatory audit_chain.merkle_root.'
+          : !merkleRootMatches
+            ? 'Recomputed binary SHA-256 Merkle root does not match declared merkle_root.'
+            : !hubSigValid
+              ? hubSigDetail
+              : 'Declared head_hash does not match recomputed chain tip.',
   });
 
   // 4. Verify sly_data boundary attestation

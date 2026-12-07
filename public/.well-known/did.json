@@ -4,9 +4,21 @@
     "https://w3id.org/security/suites/jws-2020/v1"
   ],
   "id": "did:web:veritas-mesh.openagenticweb.org",
-  "verificationMethod": [],
-  "authentication": [],
-  "assertionMethod": [],
+  "verificationMethod": [
+    {
+      "id": "did:web:veritas-mesh.openagenticweb.org#origin-root-es256",
+      "type": "JsonWebKey2020",
+      "controller": "did:web:veritas-mesh.openagenticweb.org",
+      "publicKeyJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "JNpYxHS1oUl32GVZsLdSak2A7WIynsqWAfEhr0iHMYs",
+        "y": "lzAz0kTFyZs-QRzzK2dIZ8HJ9kSjwbSks9giO2plTMQ"
+      }
+    }
+  ],
+  "authentication": ["did:web:veritas-mesh.openagenticweb.org#origin-root-es256"],
+  "assertionMethod": ["did:web:veritas-mesh.openagenticweb.org#origin-root-es256"],
   "service": [
     {
       "id": "did:web:veritas-mesh.openagenticweb.org#wwaw-manifest",

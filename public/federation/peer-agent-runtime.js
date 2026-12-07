@@ -115,17 +115,34 @@ async function loadOrMintNonExtractablePeerKey(peerId) {
   };
 }
 
-async function fetchOriginAttestation(peerId, thumbprint, publicKeyJwk) {
+async function fetchOriginAttestation(peerId, thumbprint, publicKeyJwk, privateKey) {
   try {
     const baseHref = new URL('./oaw/attest-session', window.location.href).toString();
+    const token = typeof window.__OAW_ATTEST_TOKEN__ === 'string' ? window.__OAW_ATTEST_TOKEN__ : '';
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-    if (typeof window.__OAW_ATTEST_TOKEN__ === 'string' && window.__OAW_ATTEST_TOKEN__) {
-      headers['X-OAW-Attest-Token'] = window.__OAW_ATTEST_TOKEN__;
+    if (token) headers['X-OAW-Attest-Token'] = token;
+
+    // Proof-of-possession: sign the server's single-use nonce with our non-extractable session key
+    let nonceSignature = '';
+    if (token && privateKey) {
+      const proofMaterial = canonicalJson({ nonce: token, peerId, sessionThumbprint: thumbprint });
+      const sigBuf = await crypto.subtle.sign(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        privateKey,
+        encoder.encode(proofMaterial),
+      );
+      nonceSignature = bytesToBase64Url(new Uint8Array(sigBuf));
     }
+
     const res = await fetch(baseHref, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ peerId, sessionThumbprint: thumbprint, sessionPublicKeyJwk: publicKeyJwk }),
+      body: JSON.stringify({
+        peerId,
+        sessionThumbprint: thumbprint,
+        sessionPublicKeyJwk: publicKeyJwk,
+        nonceSignature,
+      }),
     });
     if (!res.ok) return null;
     return await res.json();
@@ -421,7 +438,7 @@ export async function bootStandalonePeerSite(config) {
   // Generate NON-EXTRACTABLE (`extractable: false`) ECDSA P-256 identity
   const keyState = await loadOrMintNonExtractablePeerKey(peerId);
   const { privateKey, publicKeyJwk, thumbprint, keyPersistence } = keyState;
-  const sessionAttestation = await fetchOriginAttestation(peerId, thumbprint, publicKeyJwk);
+  const sessionAttestation = await fetchOriginAttestation(peerId, thumbprint, publicKeyJwk, privateKey);
   const did = sessionAttestation?.did || manifest?.identity?.did || `did:web:${peerId}.openagenticweb.org`;
 
   const keyBadge = document.getElementById(keyBadgeId);

@@ -229,25 +229,38 @@ async function executeLiveMcpOrA2aTool(peerId, did, toolName, args = {}) {
   return { peer: peerId, did, tool: toolName, status: 'unsupported_tool', data_source: 'upstream_unavailable' };
 }
 
+function base64UrlToBytes(str) {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
+  return new Uint8Array(Buffer.from(padded, 'base64'));
+}
+
 function extractA2aClinicalCondition(text) {
   const patterns = [
+    [/\bnon[- ]small[- ]cell lung cancer\b|\bnsclc\b/i, 'non-small cell lung cancer'],
+    [/\bsmall[- ]cell lung cancer\b|\bsclc\b/i, 'small cell lung cancer'],
+    [/\blung cancer\b/i, 'lung cancer'],
     [/\bher2[- ]positive breast cancer\b/i, 'HER2-positive breast cancer'],
     [/\btriple[- ]negative breast cancer\b/i, 'triple negative breast cancer'],
     [/\bbreast cancer\b/i, 'breast cancer'],
     [/\btype\s*2\s*diabetes\b/i, 'type 2 diabetes'],
     [/\btype\s*1\s*diabetes\b/i, 'type 1 diabetes'],
+    [/\bchronic myeloid leukemia\b|\bcml\b/i, 'chronic myeloid leukemia'],
     [/\bchronic lymphocytic leukemia\b|\bcll\b/i, 'chronic lymphocytic leukemia'],
     [/\bacute myeloid leukemia\b|\baml\b/i, 'acute myeloid leukemia'],
-    [/\bmelanoma\b/i, 'melanoma'],
+    [/\bpediatric brain tumor\b/i, 'pediatric brain tumor'],
     [/\bglioblastoma\b/i, 'glioblastoma'],
+    [/\bmelanoma\b/i, 'melanoma'],
     [/\bpancreatic cancer\b/i, 'pancreatic cancer'],
-    [/\bnon-small cell lung cancer\b|\bnsclc\b|\blung cancer\b/i, 'non-small cell lung cancer'],
   ];
   for (const [re, canonical] of patterns) {
     if (re.test(text)) return canonical;
   }
   const m = text.match(/(?:trials?\s+(?:for|in)\s+)([a-zA-Z0-9\s-]{3,40}?)(?:\s+(?:and|with|using|,|\.)|$)/i);
-  return m?.[1]?.trim() || 'non-small cell lung cancer';
+  const candidate = m?.[1]?.trim();
+  if (candidate && /\b(cancer|carcinoma|sarcoma|lymphoma|leukemia|melanoma|tumor|diabetes|disease|syndrome|disorder)\b/i.test(candidate)) {
+    return candidate;
+  }
+  return null;
 }
 
 async function createPeerServer(peer, hubOrigin) {
@@ -341,7 +354,13 @@ async function createPeerServer(peer, hubOrigin) {
     };
 
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, reqPath === '/oaw/attest-session' ? attestCorsHeaders : baseHeaders);
+      if (reqPath === '/oaw/attest-session') {
+        res.writeHead(204, { ...attestCorsHeaders, 'Access-Control-Allow-Methods': 'POST, OPTIONS' });
+      } else if (reqPath === '/mcp') {
+        res.writeHead(204, { ...baseHeaders, 'Access-Control-Allow-Methods': 'POST, OPTIONS' });
+      } else {
+        res.writeHead(204, baseHeaders);
+      }
       res.end();
       return;
     }
@@ -378,12 +397,43 @@ async function createPeerServer(peer, hubOrigin) {
       pendingAttestNonces.delete(providedToken);
       try {
         const body = await readJsonBody(req);
+        const sessionJwk = body.sessionPublicKeyJwk;
+        const sessionThumbprint = String(body.sessionThumbprint ?? '');
+        const peerIdClaim = String(body.peerId ?? peer.id);
+        const nonceSignature = String(body.nonceSignature ?? '');
+
+        // Cryptographic Proof-of-Possession: caller MUST sign the single-use nonce with its session privateKey!
+        if (!sessionJwk || !nonceSignature || !sessionThumbprint) {
+          res.writeHead(403, { ...strictCors, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'MISSING_NONCE_POP_SIGNATURE' }));
+          return;
+        }
+        const verifyKey = await globalThis.crypto.subtle.importKey(
+          'jwk',
+          sessionJwk,
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          false,
+          ['verify'],
+        );
+        const popMaterial = canonicalJson({ nonce: providedToken, peerId: peerIdClaim, sessionThumbprint });
+        const popOk = await globalThis.crypto.subtle.verify(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          verifyKey,
+          base64UrlToBytes(nonceSignature),
+          encoder.encode(popMaterial),
+        );
+        if (!popOk) {
+          res.writeHead(403, { ...strictCors, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'INVALID_NONCE_POP_SIGNATURE' }));
+          return;
+        }
+
         const now = Date.now();
         const attestationCore = {
           did: rootIdentity.did,
-          peerId: String(body.peerId ?? peer.id),
-          sessionThumbprint: String(body.sessionThumbprint ?? ''),
-          sessionPublicKeyJwk: body.sessionPublicKeyJwk,
+          peerId: peerIdClaim,
+          sessionThumbprint,
+          sessionPublicKeyJwk: sessionJwk,
           issuedAt: new Date(now).toISOString(),
           expiresAt: new Date(now + 3_600_000).toISOString(),
           rootKeyThumbprint: rootIdentity.thumbprint,
@@ -526,13 +576,38 @@ async function createPeerServer(peer, hubOrigin) {
         if (rpc.method === 'message/send') {
           const parts = rpc.params?.message?.parts ?? [];
           const textPart = parts.find((p) => p?.kind === 'text' || typeof p?.text === 'string');
-          const userText = String(textPart?.text ?? '');
+          const userText = String(textPart?.text ?? '').trim();
           const firstTool = declaredTools[0]?.name ?? '';
-          const args = firstTool === 'clinical.search_trials'
-            ? { condition: extractA2aClinicalCondition(userText), page_size: 2 }
-            : firstTool === 'nanda.resolve_agent_facts'
-              ? { network_id: userText || 'openagenticweb.org' }
-              : { co2_kg: 40, cap_kg: 120 };
+          let args = null;
+          if (firstTool === 'clinical.search_trials') {
+            const cond = extractA2aClinicalCondition(userText);
+            if (cond) args = { condition: cond, page_size: 2 };
+          } else if (firstTool === 'nanda.resolve_agent_facts') {
+            const domMatch = userText.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i);
+            if (domMatch) args = { network_id: domMatch[1] };
+          } else {
+            const co2Match = userText.match(/(\d+(?:\.\d+)?)\s*kg/i);
+            const capMatch = userText.match(/(?:cap|under|limit)\s*(\d+(?:\.\d+)?)\s*kg/i);
+            if (co2Match && capMatch) {
+              args = { co2_kg: Number(co2Match[1]), cap_kg: Number(capMatch[1]) };
+            }
+          }
+          if (!args) {
+            const taskId = `task_${peer.id}_${bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(6)))}`;
+            const rejectedTask = {
+              id: taskId,
+              status: {
+                state: 'input-required',
+                timestamp: new Date().toISOString(),
+                message: `Insufficient structured parameters in "${userText.slice(0, 60)}" for ${firstTool}. Refusing to assume defaults.`,
+              },
+              artifacts: [],
+            };
+            a2aTasks.set(taskId, rejectedTask);
+            res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: rejectedTask }));
+            return;
+          }
           const execResult = await executeLiveMcpOrA2aTool(peer.id, rootIdentity.did, firstTool, args);
           const taskId = `task_${peer.id}_${bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(6)))}`;
           const taskRecord = {
@@ -561,13 +636,19 @@ async function createPeerServer(peer, hubOrigin) {
 
     if (reqPath === '/peer-runtime.html') {
       // Mint a fresh single-use 30-second attestation nonce for this specific iframe mount
+      // STRICT SAME-ORIGIN CORS (NEVER wildcard '*') so external sites CANNOT fetch & scrape the nonce!
       const singleUseNonce = bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
       pendingAttestNonces.set(singleUseNonce, Date.now() + 30_000);
       const htmlWithNonce = rawPeerRuntimeHtml.replace(
         '</head>',
         `<script>window.__OAW_ATTEST_TOKEN__=${JSON.stringify(singleUseNonce)};</script></head>`,
       );
-      res.writeHead(200, { ...baseHeaders, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(200, {
+        ...baseHeaders,
+        'Access-Control-Allow-Origin': peer.origin,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
       res.end(htmlWithNonce);
       return;
     }

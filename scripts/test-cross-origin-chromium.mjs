@@ -67,7 +67,7 @@ try {
   // Step 1: Verify HTTP 200 + CORS + CORP headers across all 3 remote peer origins + did:web + A2A + MCP!
   const originHeaderChecks = [];
   for (const [peerId, origin] of Object.entries(cluster.peerOrigins)) {
-    for (const ep of ['/agent-manifest.json', '/links.json', '/peer-runtime.html', '/.well-known/did.json', '/.well-known/agent.json']) {
+    for (const ep of ['/agent-manifest.json', '/links.json', '/.well-known/did.json', '/.well-known/agent.json']) {
       const res = await fetch(`${origin}${ep}`);
       assert.equal(res.status, 200, `Expected 200 on ${origin}${ep}`);
       assert.equal(res.headers.get('access-control-allow-origin'), '*', `Expected CORS * on ${origin}${ep}`);
@@ -77,6 +77,10 @@ try {
         `Expected CORP cross-origin on ${origin}${ep}`,
       );
     }
+    // /peer-runtime.html MUST NOT expose Access-Control-Allow-Origin: * (prevents cross-origin nonce scraping!)
+    const runtimeHtmlRes = await fetch(`${origin}/peer-runtime.html`);
+    assert.equal(runtimeHtmlRes.status, 200, `Expected 200 on ${origin}/peer-runtime.html`);
+    assert.equal(runtimeHtmlRes.headers.get('access-control-allow-origin'), origin, `Expected strict same-origin CORS on ${origin}/peer-runtime.html`);
     // Verify /oaw/attest-session REJECTS unauthorized cross-origin, null-origin, and missing-origin requests (HTTP 403!)
     const unauthAttest = await fetch(`${origin}/oaw/attest-session`, {
       method: 'POST',
@@ -156,6 +160,19 @@ try {
         body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tasks/get', params: { id: a2aClin.result.id } }),
       }).then((r) => r.json());
       assert.equal(a2aGet.result?.id, a2aClin.result.id, 'A2A tasks/get must return stored completed task');
+
+      // Non-medical greeting MUST return input-required (NEVER default to NSCLC!)
+      const a2aHello = await fetch(`${origin}/a2a`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'message/send',
+          params: { message: { role: 'user', parts: [{ kind: 'text', text: 'hello' }] } },
+        }),
+      }).then((r) => r.json());
+      assert.equal(a2aHello.result?.status?.state, 'input-required', 'A2A "hello" must return input-required, never NSCLC');
     }
 
     if (peerId === 'climate-compute') {
@@ -178,7 +195,7 @@ try {
           jsonrpc: '2.0',
           id: 3,
           method: 'message/send',
-          params: { message: { role: 'user', parts: [{ kind: 'text', text: 'Verify carbon cap' }] } },
+          params: { message: { role: 'user', parts: [{ kind: 'text', text: 'Verify 45 kg carbon emissions under cap 120 kg' }] } },
         }),
       }).then((r) => r.json());
       assert.equal(a2aRes.result?.status?.state, 'completed', 'A2A POST /a2a message/send must complete with live artifacts');

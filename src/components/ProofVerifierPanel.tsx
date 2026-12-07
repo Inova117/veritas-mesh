@@ -107,6 +107,17 @@ export const ProofVerifierPanel: React.FC<ProofVerifierPanelProps> = ({
     }
   };
 
+  const handleDownloadTrustedKeys = () => {
+    const keys = getTrustedPublicKeys?.() ?? {};
+    const blob = new Blob([JSON.stringify(keys, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'trusted-keys.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -156,6 +167,15 @@ export const ProofVerifierPanel: React.FC<ProofVerifierPanelProps> = ({
           >
             <Download className="w-3.5 h-3.5" />
             Export .oaw-proof.json
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadTrustedKeys}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#09090B] text-xs font-medium cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download trusted-keys.json
           </button>
 
           <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#09090B] text-xs font-medium cursor-pointer">

@@ -451,7 +451,7 @@ describe('V9 Pillar 2 — Non-Circular Proof Verification, Audit Metadata Integr
     ]);
 
     const byId = new Map(result.matchedTrials.map((m) => [m.nct_id, m]));
-    expect(byId.get('NCT_EXCLUDED_BIOMARKER')?.eligibilityVerdict).toBe('AGE_INELIGIBLE');
+    expect(byId.get('NCT_EXCLUDED_BIOMARKER')?.eligibilityVerdict).toBe('BIOMARKER_INELIGIBLE');
     expect(byId.get('NCT_AGE_TOO_OLD')?.eligibilityVerdict).toBe('AGE_INELIGIBLE');
     expect(byId.get('NCT_ALLERGY_CONFLICT')?.eligibilityVerdict).toBe('CONTRAINDICATED_ALLERGY');
     expect(byId.get('NCT_TRUE_MATCH')?.eligibilityVerdict).toBe('HIGH_MATCH');

@@ -15,7 +15,7 @@
 | **Non-Extractable Identity & Unforgeable Proofs** | Hub ECDSA P-256 `CryptoKey` (`extractable: false`) in **IndexedDB** survives `Page.reload()`; `.oaw-proof.json` commits `sha256(mission)`, `sha256(envelopes)`, full-field audit hashes, and a **binary SHA-256 Merkle root** under a **mandatory Hub ES256 `hub_bundle_signature`**; rejects unpinned/forged bundles (`UNTRUSTED_KEY_SOURCE` / `UNVERIFIED_KEY_SOURCE`) and fails closed on unpinned remote peers | [`src/kernel/proofBundle.ts`](./src/kernel/proofBundle.ts) · [`scripts/verify-proof.mjs`](./scripts/verify-proof.mjs) |
 | **Strict 10/10 WWAW MVP 0.3 + MCP Streamable HTTP + A2A** | **10/10 PASS (100%, all checks mandatory)** live conformance across `:4601–:4603` (requiring exact `profile="wwaw-mvp-0.3"` & HTTP `Cross-Origin-Resource-Policy: cross-origin`), plus full **MCP Streamable HTTP** (`initialize` + `Mcp-Session-Id` + `notifications/initialized` + JSON/SSE `tools/list` & live `tools/call`, wired in Federation UI), **A2A** (`/.well-known/agent.json` + live `POST /a2a` `message/send`), and real P-256 **W3C `did:web`** (`/.well-known/did.json`) | [`src/kernel/wwawConformance.ts`](./src/kernel/wwawConformance.ts) · [`src/kernel/mcpClient.ts`](./src/kernel/mcpClient.ts) |
 | **Zero-PHI Structural Scrubber, Parallel DAG & Zero Fake Fallbacks** | **0 Bytes PHI transmitted** (structural object-tree `sly_data` scrubber preserves valid JSON numbers like `gpu_hours: 58`, catches `"EGFR L858R"`/`"PD-L1 50%"` without mangling `"21800"`; `INSUFFICIENT_DATA` clinical default); true **Kahn parallel waves (`Promise.allSettled`)** + **FIFO concurrent HITL queue** + **Deny & Replan**; strict `\b` planner refuses out-of-scope prompts (`no_capable_peer`) with zero silent defaults | [`src/kernel/missionExecutor.ts`](./src/kernel/missionExecutor.ts) · [`src/kernel/security/slyVault.ts`](./src/kernel/security/slyVault.ts) |
-| **Automated Quality, Adversarial Security & Bundle Budget** | **117/117 unit, integration & adversarial PoC tests (14 suites)**, **0 Biome lint issues**, **0 `: any`**, **0 `console.log`**, **0 files `>= 400 LOC`** (max 399 LOC), entry JS chunk **`96.65 kB` (`28.19 kB` gzip)** | [`tests/v10JuryClosure.test.ts`](./tests/v10JuryClosure.test.ts) · [`tests/v9AdversarialSecurity.test.ts`](./tests/v9AdversarialSecurity.test.ts) |
+| **Automated Quality, Adversarial Security & Bundle Budget** | **125/125 unit, integration & adversarial PoC tests (15 suites)**, **0 Biome lint issues**, **0 `: any`**, **0 `console.log`**, **0 files `>= 400 LOC`** (max 399 LOC), entry JS chunk **`96.65 kB` (`28.18 kB` gzip)** | [`tests/v11MicroBugClosure.test.ts`](./tests/v11MicroBugClosure.test.ts) · [`tests/v10JuryClosure.test.ts`](./tests/v10JuryClosure.test.ts) |
 
 ---
 
@@ -70,7 +70,7 @@ pnpm run dev:multi-origin
 #    - Offline CLI verification via scripts/verify-proof.mjs
 pnpm run test:cross-origin
 
-# 4. Run full CI quality gate (TypeScript, Biome lint, 117 Vitest tests, Vite build, Smoke E2E)
+# 4. Run full CI quality gate (TypeScript, Biome lint, 125 Vitest tests, Vite build, Smoke E2E)
 pnpm typecheck && pnpm lint && pnpm test && pnpm build && pnpm test:smoke
 
 # 5. Independently verify any exported .oaw-proof.json against externally pinned keys (zero deps)

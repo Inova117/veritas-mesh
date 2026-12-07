@@ -77,7 +77,7 @@ try {
         `Expected CORP cross-origin on ${origin}${ep}`,
       );
     }
-    // Verify /oaw/attest-session REJECTS unauthorized cross-origin/unauthenticated requests (HTTP 403!)
+    // Verify /oaw/attest-session REJECTS unauthorized cross-origin, null-origin, and missing-origin requests (HTTP 403!)
     const unauthAttest = await fetch(`${origin}/oaw/attest-session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: 'https://evil.attacker.test' },
@@ -85,6 +85,33 @@ try {
     });
     assert.equal(unauthAttest.status, 403, `Expected 403 on unauthorized ${origin}/oaw/attest-session`);
     assert.notEqual(unauthAttest.headers.get('access-control-allow-origin'), '*', `Attestation endpoint ${origin}/oaw/attest-session must NOT use wildcard CORS`);
+
+    const nullOriginNoNonce = await fetch(`${origin}/oaw/attest-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'null' },
+      body: JSON.stringify({ peerId, sessionThumbprint: 'forged' }),
+    });
+    assert.equal(nullOriginNoNonce.status, 403, `Expected 403 on Origin:null without valid single-use nonce at ${origin}/oaw/attest-session`);
+
+    // Verify GET /mcp returns 405 Method Not Allowed with Allow: POST
+    const mcpGet = await fetch(`${origin}/mcp`);
+    assert.equal(mcpGet.status, 405, `Expected 405 Method Not Allowed on GET ${origin}/mcp`);
+    assert.ok((mcpGet.headers.get('allow') || '').includes('POST'), `Expected Allow: POST header on GET ${origin}/mcp`);
+
+    // Verify POST /mcp strictly validates Mcp-Session-Id (400 missing, 401 unknown)
+    const mcpNoSession = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list', params: {} }),
+    });
+    assert.equal(mcpNoSession.status, 400, `Expected 400 when Mcp-Session-Id missing on ${origin}/mcp tools/list`);
+
+    const mcpBadSession = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'invalid-session-id' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/list', params: {} }),
+    });
+    assert.equal(mcpBadSession.status, 401, `Expected 401 on unknown Mcp-Session-Id at ${origin}/mcp tools/list`);
 
     // Verify real MCP Streamable HTTP endpoint (initialize + Mcp-Session-Id + notifications/initialized + tools/list + live tools/call)
     const mcpInitRes = await fetch(`${origin}/mcp`, {
@@ -107,6 +134,29 @@ try {
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     }).then((r) => r.json());
     assert.ok(Array.isArray(mcpList.result?.tools) && mcpList.result.tools.length >= 1, `Expected MCP tools/list >= 1 on ${origin}/mcp`);
+
+    if (peerId === 'clinical-trials') {
+      const a2aClin = await fetch(`${origin}/a2a`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'message/send',
+          params: { message: { role: 'user', parts: [{ kind: 'text', text: 'Find recruiting melanoma trials' }] } },
+        }),
+      }).then((r) => r.json());
+      assert.equal(a2aClin.result?.status?.state, 'completed', 'A2A clinical message/send must complete');
+      const taskData = a2aClin.result?.artifacts?.[0]?.parts?.[0]?.data;
+      assert.equal(taskData?.condition, 'melanoma', 'A2A clinical message/send must extract real condition ("melanoma")');
+
+      const a2aGet = await fetch(`${origin}/a2a`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tasks/get', params: { id: a2aClin.result.id } }),
+      }).then((r) => r.json());
+      assert.equal(a2aGet.result?.id, a2aClin.result.id, 'A2A tasks/get must return stored completed task');
+    }
 
     if (peerId === 'climate-compute') {
       const mcpCall = await fetch(`${origin}/mcp`, {

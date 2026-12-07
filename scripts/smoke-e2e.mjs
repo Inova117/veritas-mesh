@@ -166,11 +166,28 @@ async function generateAndVerifyCliProof() {
 
   const smokeMission = { missionId: 'smoke-e2e', goal: 'Smoke E2E proof check', steps: [] };
   const smokeEnvelopes = [envelope];
+  const smokePublicKeys = {
+    'veritas-mesh.hub': {
+      peerId: 'veritas-mesh.hub',
+      did: 'did:web:veritas-mesh.openagenticweb.org',
+      thumbprint,
+      publicKeyJwk,
+    },
+  };
+  const smokeSlyAttestation = {
+    protected_handles: ['$sly:patient_biomarkers', '$sly:canary_secret_token'],
+    raw_secrets_excluded: true,
+  };
   const bundleSigMaterial = canonicalStringify({
+    proof_version: '1.0.0',
+    protocol: 'oaw-veritas-mesh-v2',
+    generated_at: timestamp,
     host_did: 'did:web:veritas-mesh.openagenticweb.org',
     missionId: smokeMission.missionId,
     missionHash: await sha256Hex(canonicalStringify(smokeMission)),
     envelopesHash: await sha256Hex(canonicalStringify(smokeEnvelopes)),
+    publicKeysHash: await sha256Hex(canonicalStringify(smokePublicKeys)),
+    slyAttestationHash: await sha256Hex(canonicalStringify(smokeSlyAttestation)),
     genesis_hash: prevHash,
     head_hash: eventHash,
     merkle_root: eventHash,
@@ -190,14 +207,7 @@ async function generateAndVerifyCliProof() {
     generated_at: timestamp,
     host_did: 'did:web:veritas-mesh.openagenticweb.org',
     mission: smokeMission,
-    public_keys: {
-      'veritas-mesh.hub': {
-        peerId: 'veritas-mesh.hub',
-        did: 'did:web:veritas-mesh.openagenticweb.org',
-        thumbprint,
-        publicKeyJwk,
-      },
-    },
+    public_keys: smokePublicKeys,
     envelopes: smokeEnvelopes,
     audit_chain: { genesis_hash: prevHash, head_hash: eventHash, merkle_root: eventHash, events: [auditEvent] },
     hub_bundle_signature: {
@@ -206,10 +216,7 @@ async function generateAndVerifyCliProof() {
       signedPayloadHash: await sha256Hex(bundleSigMaterial),
       signature: bytesToBase64Url(hubSigBytes),
     },
-    sly_data_attestation: {
-      protected_handles: ['$sly:patient_biomarkers', '$sly:canary_secret_token'],
-      raw_secrets_excluded: true,
-    },
+    sly_data_attestation: smokeSlyAttestation,
   };
 
   const tempDir = mkdtempSync(path.join(tmpdir(), 'veritas-smoke-'));

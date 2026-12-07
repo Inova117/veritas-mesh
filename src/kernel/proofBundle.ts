@@ -48,22 +48,34 @@ export function collectProofBundlePublicKeys(
 }
 
 export async function buildBundleSignatureMaterial(bundle: {
+  proof_version: string;
+  protocol: string;
+  generated_at: string;
   host_did: string;
   mission: MissionReport;
+  public_keys: Record<string, ProofBundlePublicKey>;
   envelopes: SignedEnvelope[];
+  sly_data_attestation: VerifiableProofBundle['sly_data_attestation'];
   genesis_hash: string;
   head_hash: string;
   merkle_root: string;
 }): Promise<string> {
-  const [missionHash, envelopesHash] = await Promise.all([
+  const [missionHash, envelopesHash, publicKeysHash, slyAttestationHash] = await Promise.all([
     sha256Hex(canonicalJson(bundle.mission)),
     sha256Hex(canonicalJson(bundle.envelopes)),
+    sha256Hex(canonicalJson(bundle.public_keys)),
+    sha256Hex(canonicalJson(bundle.sly_data_attestation)),
   ]);
   return canonicalJson({
+    proof_version: bundle.proof_version,
+    protocol: bundle.protocol,
+    generated_at: bundle.generated_at,
     host_did: bundle.host_did,
     missionId: bundle.mission.missionId,
     missionHash,
     envelopesHash,
+    publicKeysHash,
+    slyAttestationHash,
     genesis_hash: bundle.genesis_hash,
     head_hash: bundle.head_hash,
     merkle_root: bundle.merkle_root,
@@ -95,12 +107,23 @@ export async function buildVerifiableProofBundle(params: {
       : GENESIS_HASH;
   const merkleRoot = await computeBinaryMerkleRoot(params.auditEvents.map((e) => e.eventHash));
 
+  const generatedAt = new Date().toISOString();
+  const slyAttestation: VerifiableProofBundle['sly_data_attestation'] = {
+    protected_handles: params.protectedSlyHandles,
+    raw_secrets_excluded: true,
+  };
+
   let hubBundleSignature: VerifiableProofBundle['hub_bundle_signature'];
   if (params.hostIdentity) {
     const material = await buildBundleSignatureMaterial({
+      proof_version: '1.0.0',
+      protocol: 'oaw-veritas-mesh-v2',
+      generated_at: generatedAt,
       host_did: params.hostDid,
       mission: params.mission,
+      public_keys: params.publicKeys,
       envelopes,
+      sly_data_attestation: slyAttestation,
       genesis_hash: genesisHash,
       head_hash: headHash,
       merkle_root: merkleRoot,
@@ -118,7 +141,7 @@ export async function buildVerifiableProofBundle(params: {
   return {
     proof_version: '1.0.0',
     protocol: 'oaw-veritas-mesh-v2',
-    generated_at: new Date().toISOString(),
+    generated_at: generatedAt,
     host_did: params.hostDid,
     mission: params.mission,
     public_keys: params.publicKeys,
@@ -130,10 +153,7 @@ export async function buildVerifiableProofBundle(params: {
       events: params.auditEvents,
     },
     hub_bundle_signature: hubBundleSignature,
-    sly_data_attestation: {
-      protected_handles: params.protectedSlyHandles,
-      raw_secrets_excluded: true,
-    },
+    sly_data_attestation: slyAttestation,
   };
 }
 
@@ -279,9 +299,14 @@ export async function verifyProofBundle(
       hubSigDetail = 'UNTRUSTED_HUB_SIGNER: Missing externally pinned Hub public key for bundle signature.';
     } else if (declaredMerkleRoot) {
       const material = await buildBundleSignatureMaterial({
+        proof_version: bundle.proof_version,
+        protocol: bundle.protocol,
+        generated_at: bundle.generated_at,
         host_did: bundle.host_did,
         mission: bundle.mission,
+        public_keys: bundle.public_keys,
         envelopes: bundle.envelopes ?? [],
+        sly_data_attestation: bundle.sly_data_attestation,
         genesis_hash: bundle.audit_chain.genesis_hash,
         head_hash: bundle.audit_chain.head_hash,
         merkle_root: declaredMerkleRoot,

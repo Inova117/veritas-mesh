@@ -1,4 +1,9 @@
 import { computeJwkThumbprint, verifySignedEnvelope } from './crypto';
+import {
+  resolveDidWebDocument,
+  verifyPeerSessionAttestation,
+  type PeerSessionAttestation,
+} from './didWebPinning';
 import type {
   CrossOriginProbeAttempt,
   CrossOriginSecurityProbeReport,
@@ -29,6 +34,8 @@ export interface CrossOriginIframeHandle {
   remoteOrigin: string;
   runtimeUrl: string;
   sandboxAttribute: string;
+  didWebPinned?: { did: string; rootThumbprint: string; verified: boolean };
+  getIframeWindow: () => Window | null;
   send: (req: WorkerRequest) => Promise<WorkerResponse>;
   terminate: () => void;
 }
@@ -133,6 +140,8 @@ export async function createCrossOriginIframeBridge(params: {
   iframe.src = runtimeUrl;
 
   const readyTimeoutMs = params.timeoutMs ?? 5000;
+  const pinnedDidRoot = runtimeUrl.startsWith('http') ? await resolveDidWebDocument(remoteOrigin) : null;
+  let didWebPinned: { did: string; rootThumbprint: string; verified: boolean } | undefined;
 
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -159,6 +168,32 @@ export async function createCrossOriginIframeBridge(params: {
         }
       }
 
+      // If remote origin publishes /.well-known/did.json, cryptographically verify the session attestation!
+      if (pinnedDidRoot) {
+        const attestation = d.sessionAttestation as PeerSessionAttestation | undefined;
+        if (!attestation || typeof d.thumbprint !== 'string') {
+          clearTimeout(timer);
+          window.removeEventListener('message', onReady);
+          iframe.remove();
+          reject(new Error(`Remote origin ${remoteOrigin} publishes /.well-known/did.json but iframe omitted signed sessionAttestation.`));
+          return;
+        }
+        const attCheck = await verifyPeerSessionAttestation({
+          attestation,
+          pinnedRoot: pinnedDidRoot,
+          expectedPeerId: String(d.peerId),
+          expectedSessionThumbprint: d.thumbprint,
+        });
+        if (!attCheck.valid) {
+          clearTimeout(timer);
+          window.removeEventListener('message', onReady);
+          iframe.remove();
+          reject(new Error(`did:web attestation FAILED for ${params.peerId}: ${attCheck.reason}`));
+          return;
+        }
+        didWebPinned = { did: pinnedDidRoot.did, rootThumbprint: pinnedDidRoot.thumbprint, verified: true };
+      }
+
       clearTimeout(timer);
       window.removeEventListener('message', onReady);
       resolve();
@@ -175,6 +210,8 @@ export async function createCrossOriginIframeBridge(params: {
     remoteOrigin,
     runtimeUrl,
     sandboxAttribute,
+    didWebPinned,
+    getIframeWindow: () => iframe.contentWindow,
     send: (req: WorkerRequest) =>
       new Promise<WorkerResponse>((resolve) => {
         const channel = new MessageChannel();

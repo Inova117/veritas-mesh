@@ -9,15 +9,17 @@ export interface PeerTransport {
   remoteOrigin?: string;
   runtimeUrl?: string;
   sandboxAttribute?: string;
+  didWebPinned?: { did: string; rootThumbprint: string; verified: boolean };
+  getIframeWindow?: () => Window | null;
   send: (req: WorkerRequest) => Promise<WorkerResponse>;
   terminate: () => void;
 }
 
 export function createInProcessTransport(peerId: string): PeerTransport {
-  const localRuntime = new IsolatedPeerWorkerRuntime();
+  const localRuntime = new IsolatedPeerWorkerRuntime({ degradedInProcess: true });
   return {
     peerId,
-    transport: 'web-worker',
+    transport: 'degraded-in-process',
     isRealBrowserSandbox: false,
     send: (req: WorkerRequest) => localRuntime.handleMessage(req),
     terminate: () => {},

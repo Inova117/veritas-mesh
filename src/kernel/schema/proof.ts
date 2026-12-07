@@ -18,6 +18,8 @@ export interface PlannedStep {
 export interface ExecutionPlan {
   planId: string;
   plannerMode: 'byok-llm-dag' | 'semantic-deterministic-dag';
+  status?: 'planned' | 'no_capable_peer';
+  refusalReason?: string;
   goal: string;
   extractedEntities: {
     clinicalCondition?: string;
@@ -38,7 +40,7 @@ export interface MissionStepResult {
   stepId?: string;
   peerId: string;
   toolName: string;
-  status: 'verified' | 'blocked_capability' | 'quarantined_injection' | 'error';
+  status: 'verified' | 'blocked_capability' | 'quarantined_injection' | 'skipped_dependency' | 'upstream_unavailable' | 'error';
   latencyMs: number;
   tainted: boolean;
   transport?: PeerExecutionTransport | 'host-kernel';
@@ -50,6 +52,7 @@ export interface MissionStepResult {
 
 export interface MissionReport {
   missionId: string;
+  status?: 'completed' | 'no_capable_peer' | 'partial_denied';
   goal: string;
   startedAt: string;
   completedAt: string;
@@ -58,6 +61,7 @@ export interface MissionReport {
   modelUsed: string;
   plannerMode: ExecutionPlan['plannerMode'];
   plan: ExecutionPlan;
+  executionWaves?: string[][];
   attackSimulationActive: boolean;
   slyDataProtectedKeys: string[];
   blockedThreatsCount: number;
@@ -82,6 +86,7 @@ export interface ProofBundlePublicKey {
   did: string;
   thumbprint: string;
   publicKeyJwk: JsonWebKey;
+  keyTrustStatus?: 'did-web-pinned' | 'hub-non-extractable' | 'self-asserted-unpinned';
 }
 
 export interface VerifiableProofBundle {
@@ -95,7 +100,14 @@ export interface VerifiableProofBundle {
   audit_chain: {
     genesis_hash: string;
     head_hash: string;
+    merkle_root?: string;
     events: AuditEvent[];
+  };
+  hub_bundle_signature?: {
+    signerPeer: string;
+    thumbprint: string;
+    signedPayloadHash: string;
+    signature: string;
   };
   sly_data_attestation: {
     protected_handles: string[];

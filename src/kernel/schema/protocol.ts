@@ -16,7 +16,7 @@ export type TransportType =
   | 'fetch-cors'
   | 'webmcp';
 
-export type PeerExecutionTransport = 'web-worker' | 'iframe-sandbox';
+export type PeerExecutionTransport = 'web-worker' | 'iframe-sandbox' | 'degraded-in-process';
 
 export type ByokProviderId =
   | 'builtin-local'
@@ -33,6 +33,7 @@ export interface ToolDefinition {
   required_capability: string;
   read_only?: boolean;
   endpoint_url?: string;
+  mcp_endpoint_url?: string;
   http_method?: 'GET' | 'POST';
   input_schema: Record<string, unknown>;
   output_schema?: Record<string, unknown>;
@@ -62,6 +63,7 @@ export interface SignedEnvelope<T = unknown> {
   jsonrpc: '2.0';
   id: string;
   nonce: string;
+  requestNonce?: string;
   method: string;
   timestamp: string;
   expiresAt: string;

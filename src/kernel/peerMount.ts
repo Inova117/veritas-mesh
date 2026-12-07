@@ -56,10 +56,19 @@ export async function mountPeerSandbox(
   host.transports.get(params.peerId)?.terminate();
 
   let transport: PeerTransport;
+  let degradedFallback = false;
   if (params.requestedTransport === 'iframe-sandbox' && params.siteUrl && !host.forceInProcessWorkers) {
-    transport = await createSandboxedIframeTransport(params.peerId, params.siteUrl).catch(() =>
-      createWebWorkerTransport(params.peerId, host.forceInProcessWorkers),
-    );
+    transport = await createSandboxedIframeTransport(params.peerId, params.siteUrl).catch(async (err) => {
+      degradedFallback = true;
+      await host.auditChain.append({
+        category: 'SECURITY_BLOCK',
+        severity: 'warn',
+        sourcePeer: host.hostId,
+        targetPeer: params.peerId,
+        summary: `SANDBOX_DOWNGRADE: Cross-origin iframe mount failed for ${params.peerId} (${err instanceof Error ? err.message : String(err)}); falling back to Zero-DOM Worker.`,
+      });
+      return createWebWorkerTransport(params.peerId, host.forceInProcessWorkers);
+    });
   } else {
     transport = createWebWorkerTransport(params.peerId, host.forceInProcessWorkers);
   }
@@ -74,12 +83,24 @@ export async function mountPeerSandbox(
   if (!initRes.ok) {
     transport.terminate();
     transport = createInProcessTransport(params.peerId);
+    degradedFallback = true;
+    await host.auditChain.append({
+      category: 'SECURITY_BLOCK',
+      severity: 'warn',
+      sourcePeer: host.hostId,
+      targetPeer: params.peerId,
+      summary: `SANDBOX_DOWNGRADED_TO_IN_PROCESS: Worker init failed for ${params.peerId}; running in degraded-in-process mode (no cross-origin isolation).`,
+    });
     initRes = await transport.send({
       type: 'INIT',
       requestId: `init_${params.peerId}_fb_${Date.now()}`,
       peerId: params.peerId,
       manifest,
     });
+  }
+
+  if (transport.transport === 'degraded-in-process') {
+    degradedFallback = true;
   }
 
   if (!initRes.ok || !initRes.publicKeyJwk || !initRes.thumbprint || !initRes.did || !initRes.workerId) {
@@ -104,6 +125,10 @@ export async function mountPeerSandbox(
     await host.capabilityManager.signAll(host.hostIdentity);
   }
 
+  const keyTrustStatus: DiscoveredPeer['keyTrustStatus'] = transport.didWebPinned?.verified
+    ? 'did-web-pinned'
+    : 'self-asserted-unpinned';
+
   const peer: DiscoveredPeer = {
     peerId: params.peerId,
     name: manifest.name,
@@ -113,12 +138,17 @@ export async function mountPeerSandbox(
     trustTier: params.trustTier,
     status: 'online',
     transport: transport.transport,
-    workerActive: true,
+    degradedFallback,
+    keyTrustStatus,
+    pinnedDidKeyThumbprint: transport.didWebPinned?.rootThumbprint,
+    workerActive: transport.isRealBrowserSandbox,
     workerId: initRes.workerId,
-    did: initRes.did,
+    did: transport.didWebPinned?.did ?? initRes.did,
     keyThumbprint: initRes.thumbprint,
     publicKeyJwk: initRes.publicKeyJwk,
-    nandaTrustScore: computeInitialStructuralTrust(manifest, validation),
+    nandaTrustScore: transport.didWebPinned?.verified
+      ? 0.5
+      : computeInitialStructuralTrust(manifest, validation),
     manifest,
     validation,
     lastSeenAt: new Date().toISOString(),
@@ -128,11 +158,11 @@ export async function mountPeerSandbox(
   host.peers.set(params.peerId, peer);
   await host.auditChain.append({
     category: 'DISCOVERY',
-    severity: 'info',
+    severity: degradedFallback ? 'warn' : 'info',
     sourcePeer: host.hostId,
     targetPeer: params.peerId,
-    summary: `Mounted ${manifest.name} in ${transport.transport === 'iframe-sandbox' ? 'Sandboxed Iframe' : 'Zero-DOM Web Worker'} ${initRes.workerId} (JWK ${initRes.thumbprint.slice(0, 10)}…)`,
-    metadata: { manifestUrl: params.manifestUrl, originType: params.originType, transport: transport.transport, trustTier: params.trustTier },
+    summary: `Mounted ${manifest.name} in ${transport.transport === 'iframe-sandbox' ? 'Sandboxed Iframe' : transport.transport === 'degraded-in-process' ? 'DEGRADED In-Process Fallback' : 'Zero-DOM Web Worker'} ${initRes.workerId} (JWK ${initRes.thumbprint.slice(0, 10)}…, key=${keyTrustStatus})`,
+    metadata: { manifestUrl: params.manifestUrl, originType: params.originType, transport: transport.transport, degradedFallback, keyTrustStatus, trustTier: params.trustTier },
   });
 
   return peer;

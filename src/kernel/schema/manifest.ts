@@ -59,10 +59,13 @@ export interface DiscoveredPeer {
   name: string;
   manifestUrl: string;
   siteUrl?: string;
-  originType: 'builtin-federated' | 'external-url' | 'pasted-manifest' | 'hocon-import';
+  originType: 'builtin-federated' | 'external-url' | 'pasted-manifest' | 'hocon-import' | 'mcp-streamable-http';
   trustTier: TrustTier;
   status: 'online' | 'quarantined' | 'error';
   transport: PeerExecutionTransport;
+  degradedFallback?: boolean;
+  keyTrustStatus?: 'did-web-pinned' | 'self-asserted-unpinned';
+  pinnedDidKeyThumbprint?: string;
   workerActive: boolean;
   workerId: string;
   did: string;
